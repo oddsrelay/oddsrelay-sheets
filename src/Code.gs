@@ -10,12 +10,15 @@ const KEEP_SECONDS = 21600; // what a refresh box loaded; six hours is the longe
 const KEEP_CHUNK = 90000; // CacheService keeps at most 100 KB under one name
 const MAX_RETRY_WAIT_S = 5; // a formula has 30 seconds in all, so only a short Retry-After is waited out
 const SPORTS_BUDGET_MS = 20000;
+const CLOSING_PAGES = 3; // the most pages read for one day; each page is priced on its own
+const CLOSING_BUDGET_MS = 240000; // a menu action has six minutes, and one page can take fifteen seconds
 
 function onOpen() {
   // Runs before the add-on is authorised in this file: only the menu calls are allowed here.
   SpreadsheetApp.getUi().createAddonMenu()
     .addItem('Set API key', 'showSidebar')
     .addItem('Refresh formulas on this sheet', 'refreshFormulas')
+    .addItem('Fill in closing odds', 'fillClosingOdds')
     .addToUi();
 }
 
@@ -49,7 +52,7 @@ function saveKey(value) {
 }
 
 function clearKey() {
-  PropertiesService.getUserProperties().deleteProperty(KEY_PROPERTY);
+  PropertiesService.getUserProperties().deleteAllProperties(); // the key, and the notes of which refresh boxes were used
   return 'Key cleared.';
 }
 
@@ -75,6 +78,150 @@ function refreshFormulas() {
   } finally {
     cleared.forEach(function (f) { f.cell.setFormula(f.formula); });
   }
+}
+
+/**
+ * Menu: fills in the closing odds of each bet in the closing odds tracker, as plain values that stay. It says what it
+ * will use and waits for OK. What is sent is the day, the competitions and the markets: the bets stay in the sheet.
+ * A menu action, not a formula: a football Saturday takes longer than the 30 seconds a formula has.
+ */
+function fillClosingOdds() {
+  const ui = SpreadsheetApp.getUi();
+  try {
+    const message = fillClosing_(function (text) {
+      return ui.alert('Fill in closing odds', text, ui.ButtonSet.OK_CANCEL) === ui.Button.OK;
+    });
+    if (message) ui.alert('Fill in closing odds', message, ui.ButtonSet.OK);
+  } catch (e) {
+    ui.alert('Fill in closing odds', plain_(e), ui.ButtonSet.OK);
+  }
+}
+
+/** The work of fillClosingOdds. `agree` is asked once, before anything is spent. Returns what to say, if anything. */
+function fillClosing_(agree) {
+  const started = Date.now();
+  const key = readKey_();
+  const book = SpreadsheetApp.getActive();
+  const sheet = SpreadsheetApp.getActiveSheet();
+  const zone = book.getSpreadsheetTimeZone();
+  const values = sheet.getDataRange().getValues();
+  const table = betTable_(values);
+  if (!table) return 'Open the tab with your bets, then choose Fill in closing odds again.';
+  function put(row, cells) {
+    Object.keys(cells).forEach(function (h) { sheet.getRange(row + 1, table.col[h] + 1).setValue(cells[h]); });
+  }
+  const bets = readBets_(values, table, zone, put);
+  if (!bets.length) return 'Nothing to fill in. Type a bet, or see the Note beside it.';
+
+  // One call takes a day and up to 20 sport keys, so the bets of one day share it.
+  const calls = [];
+  bets.forEach(function (bet) {
+    let call = calls.filter(function (c) {
+      return c.day === bet.day && distinct_(c.sports.concat(bet.sports)).length <= MAX_SPORTS;
+    })[0];
+    if (!call) calls.push(call = { day: bet.day, sports: [], markets: [], bets: [] });
+    call.sports = distinct_(call.sports.concat(bet.sports));
+    call.markets = distinct_(call.markets.concat(BET_MARKETS[bet.market]));
+    call.bets.push(bet);
+  });
+  function url(call, more) {
+    return buildUrl_('/v2/historical/closing', Object.assign({ region: 'uk', date: call.day, sports: call.sports.join(','),
+      markets: call.markets.join(','), bookmakersOnly: 'true' }, more));
+  }
+  if (!key) throw new Error('OddsRelay: no API key saved. Open Extensions > OddsRelay > Set API key.');
+  const quote = JSON.parse(request_(url(calls[0], { quote: 'true' }), key).text);
+  if (typeof quote.cost !== 'number') throw new Error(quoteRefusal_(quote, 0));
+  const days = distinct_(calls.map(function (c) { return c.day; })).length;
+  const least = calls.length * quote.cost;
+  if (!agree(count_(bets.length, 'bet') + ' to fill in, from ' + count_(days, 'day') + '. This uses ' + thousands_(least) + ' to ' +
+    thousands_(least * CLOSING_PAGES) + ' tokens. You have ' + thousands_(quote.remaining) + ' left.')) return '';
+
+  const keys = {};
+  bookmakerRows_(JSON.parse(request_(buildUrl_('/v2/bookmakers', { region: 'uk' }), key).text)).forEach(function (b) {
+    keys[String(b[0]).toLowerCase()] = keys[String(b[1]).toLowerCase()] = b[0];
+  });
+  bets.forEach(function (bet) { bet.bookmaker = bet.named && (keys[bet.named.toLowerCase()] || bet.named); });
+  function start(iso) { return Utilities.formatDate(new Date(iso), zone, 'HH:mm'); }
+  let spent = 0;
+  let left = quote.remaining;
+  let filled = 0;
+  let stopped = '';
+  calls.forEach(function (call) {
+    let cursor = null;
+    let waiting = call.bets;
+    for (let page = 0; page < CLOSING_PAGES && waiting.length && !stopped; page++) {
+      if (Date.now() - started > CLOSING_BUDGET_MS) {
+        stopped = 'Not reached yet. Choose Fill in closing odds again.';
+        break;
+      }
+      book.toast('Reading the closing odds of ' + call.day + '. This can take half a minute.', 'OddsRelay', 30);
+      let reply;
+      try {
+        reply = request_(url(call, cursor ? { cursor: cursor } : {}), key);
+      } catch (e) {
+        stopped = plain_(e);
+        break;
+      }
+      spent += Number(headerValue_(reply.headers, 'X-Tokens-Cost')) || 0;
+      left = headerValue_(reply.headers, 'X-Tokens-Remaining') || left;
+      const body = JSON.parse(reply.text);
+      const events = (body.data || []).filter(function (ev) { return ev.home_team && !NOT_REAL.test(ev.sport_key); });
+      waiting = waiting.filter(function (bet) {
+        const result = closingCells_(events, bet, start);
+        if (!result.cells) {
+          bet.note = result.note;
+          return true;
+        }
+        put(bet.row, result.cells);
+        if ('closing price' in result.cells) filled++;
+        return false;
+      });
+      SpreadsheetApp.flush();
+      cursor = body.meta && body.meta.next_cursor;
+      if (!cursor) break;
+    }
+    waiting.forEach(function (bet) { put(bet.row, { note: stopped || bet.note }); });
+  });
+  const summary = (filled === bets.length ? count_(filled, 'bet') : filled + ' of ' + count_(bets.length, 'bet')) + ' filled in for ' +
+    thousands_(spent) + ' tokens. ' + thousands_(left) + ' left.' + (filled === bets.length ? '' : ' See Note for the rest.');
+  values.slice(0, table.row).forEach(function (cells, r) {
+    cells.forEach(function (v, c) {
+      if (/^Last run:/.test(v)) {
+        sheet.getRange(r + 1, c + 1).setValue('Last run: ' + Utilities.formatDate(new Date(), zone, 'd MMM yyyy') + ', ' +
+          start(new Date().toISOString()) + '. ' + summary);
+      }
+    });
+  });
+  book.toast(summary, 'OddsRelay', 10);
+  return '';
+}
+
+/** The rows still to fill in. A row that cannot be asked for gets its reason in Note, and costs nothing. */
+function readBets_(values, table, zone, put) {
+  const today = Utilities.formatDate(new Date(), zone, 'yyyy-MM-dd');
+  const bets = [];
+  for (let row = table.row + 1; row < values.length; row++) {
+    const text = function (h) { return String(cell_(values[row][table.col[h]])).trim(); };
+    if (!text('match') || text('closing price')) continue;
+    const date = values[row][table.col.date];
+    const isDate = Object.prototype.toString.call(date) === '[object Date]';
+    const day = isDate ? Utilities.formatDate(date, zone, 'yyyy-MM-dd') : '';
+    const sports = COMPETITIONS[text('competition')];
+    if (!isDate) put(row, { note: 'Type the date like this: 19/12/2026.' });
+    else if (day >= today) put(row, { note: 'Closing odds are ready the morning after the match.' });
+    else if (!sports) put(row, { note: 'Choose a Competition from the list.' });
+    else if (!BET_MARKETS[text('market')]) put(row, { note: 'Choose a Market from the list.' });
+    else {
+      bets.push({ row: row, day: day, sports: sports, match: text('match'), market: text('market'), pick: text('pick'),
+        named: text('bookmaker') });
+    }
+  }
+  return bets;
+}
+
+/** An error's text for a person: without the name of the add-on in front. */
+function plain_(e) {
+  return String(e && e.message ? e.message : e).replace(/^OddsRelay: /, '');
 }
 
 /**
@@ -194,7 +341,7 @@ function ticked_(refresh, ask) {
     keep_(slot, { refresh: refresh, url: url, rows: rows });
     return rows;
   } catch (e) {
-    return [statusRow_('Problem', '', '', '', String(e && e.message ? e.message : e).replace(/^OddsRelay: /, ''))];
+    return [statusRow_('Problem', '', '', '', plain_(e))];
   }
 }
 

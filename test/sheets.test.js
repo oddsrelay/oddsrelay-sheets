@@ -39,6 +39,7 @@ function addon({ key = KEY, reply = () => response(200, '{}') } = {}) {
         getProperty: (k) => (props.has(k) ? props.get(k) : null),
         setProperty: (k, v) => props.set(k, v),
         deleteProperty: (k) => props.delete(k),
+        deleteAllProperties: () => props.clear(),
       }),
     },
     CacheService: { getScriptCache: () => ({
@@ -358,6 +359,7 @@ test('sidebar: a refused key is not saved; status never shows the key', () => {
   assert.equal(ok.props.get('ODDSRELAY_KEY'), KEY);
   assert.match(ok.calls[0].url, /\/v2\/usage$/);
   assert.equal(ok.ctx.keyStatus(), 'A key is saved.');
+  ok.props.set('a ticked box', 'true'); // the note that a refresh box was used goes with the key
   ok.ctx.clearKey();
   assert.equal(ok.props.size, 0);
 });
@@ -427,7 +429,7 @@ test('manifest, menu and source: narrow scopes, one host, real handlers, no logg
 
   const { ctx, menu } = addon();
   ctx.onOpen();
-  assert.deepEqual(menu, ['showSidebar', 'refreshFormulas']);
+  assert.deepEqual(menu, ['showSidebar', 'refreshFormulas', 'fillClosingOdds']);
   menu.forEach((fn) => assert.equal(typeof ctx[fn], 'function'));
 
   for (const file of ['Logic.js', 'Code.gs', 'Sidebar.html']) {
@@ -438,3 +440,134 @@ test('manifest, menu and source: narrow scopes, one host, real handlers, no logg
     }
   }
 });
+
+// ---- the closing odds tracker ----
+
+const HEAD = ['Date', 'Competition', 'Match', 'Market', 'Pick', 'Bookmaker', 'Price taken', 'First price', 'Closing price',
+  'Difference', 'Average close', 'Bookmakers', 'Note'];
+const DAY = new Date('2026-12-19T00:00:00Z');
+const bet = (match, market, pick, bookmaker, more = {}) =>
+  [more.date ?? DAY, more.competition ?? 'Premier League', match, market, pick, bookmaker, 2, more.first ?? '', more.close ?? '', '', '', '', ''];
+
+/** A tracker sheet: a title, the "Last run" line, a blank row, the headings, then the bets. Column A is empty. */
+function tracker(bets, { reply, answer = 'OK', key } = {}) {
+  const grid = [['', 'Closing odds tracker'], ['', 'Last run: not yet'], [''], ['', ...HEAD], ...bets.map((b) => ['', ...b])]
+    .map((r) => [...r, ...Array(HEAD.length + 1 - r.length).fill('')]);
+  const said = [];
+  const page = fixture('v2-historical-closing.page.json');
+  const a = addon({
+    key,
+    reply: reply || ((url) => {
+      if (url.includes('/v2/bookmakers')) return response(200, '{"data":[{"key":"bet365","name":"bet365","is_exchange":false},{"key":"paddy_power","name":"Paddy Power","is_exchange":false},{"key":"betfair","name":"Betfair","is_exchange":true}]}');
+      if (url.includes('quote=true')) return response(200, '{"cost":50,"remaining":49539}');
+      return response(200, page, { 'X-Tokens-Cost': '50', 'x-tokens-remaining': '49489' });
+    }),
+  });
+  a.ctx.SpreadsheetApp = {
+    ...a.ctx.SpreadsheetApp,
+    flush: () => {},
+    getActive: () => ({ getId: () => 'doc-1', getSpreadsheetTimeZone: () => 'Europe/London', toast: (m) => said.push('toast: ' + m) }),
+    getActiveSheet: () => ({
+      getDataRange: () => ({ getValues: () => grid.map((r) => [...r]) }),
+      getRange: (row, col, h = 1, w = 1) => ({
+        setValue: (v) => { grid[row - 1][col - 1] = v; },
+        setValues: (vs) => { assert.equal(vs.length, h); vs.forEach((r, i) => { assert.equal(r.length, w); r.forEach((v, j) => { grid[row - 1 + i][col - 1 + j] = v; }); }); },
+      }),
+    }),
+    getUi: () => ({ ButtonSet: { OK: 'OK', OK_CANCEL: 'OK_CANCEL' }, Button: { OK: 'OK' }, alert: (title, text, buttons) => { said.push(text); return buttons === 'OK' ? 'OK' : answer; } }),
+  };
+  a.ctx.Utilities.formatDate = (d, tz, f) => {
+    const p = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone: tz, year: 'numeric', month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(d)).map((x) => [x.type, x.value]));
+    const mm = String(new Date(d).getUTCMonth() + 1).padStart(2, '0');
+    return f === 'yyyy-MM-dd' ? `${p.year}-${mm}-${p.day}` : f === 'HH:mm' ? `${p.hour}:${p.minute}` : `${Number(p.day)} ${p.month} ${p.year}`;
+  };
+  a.ctx.fillClosingOdds();
+  return { ...a, grid, said, row: (i) => Object.fromEntries(HEAD.map((h, j) => [h, grid[4 + i][1 + j]])), paid: a.calls.filter((c) => /closing/.test(c.url) && !/quote=/.test(c.url)) };
+}
+
+test('closing odds: three bets on one day and competition cost one page, and figures come from the right match and pick', () => {
+  const t = tracker([
+    bet('Brentford', 'Match winner', 'Newcastle Utd', 'bet365'),
+    bet('Liverpool v Spurs', 'Over/under', 'over 2.5', 'Paddy Power'),
+    bet('Man City', 'Both teams to score', 'Yes', ''),
+  ]);
+  assert.equal(t.paid.length, 1);
+  const url = new URL(t.paid[0].url);
+  assert.equal(url.pathname, '/v2/historical/closing');
+  assert.equal(url.searchParams.get('date'), '2026-12-19');
+  assert.equal(url.searchParams.get('bookmakersOnly'), 'true');
+  assert.ok(url.searchParams.get('sports').split(',').includes('soccer_premier_league'));
+  assert.deepEqual(url.searchParams.get('markets').split(',').sort(), ['btts', 'h2h', 'over_under', 'over_under_points']);
+  for (const secret of ['Brentford', 'bet365', 'Newcastle', '2.5']) assert.ok(!t.paid[0].url.includes(secret), secret); // the bets stay in the sheet
+  const data = JSON.parse(fixture('v2-historical-closing.page.json')).data;
+  const main = data.find((e) => e.home_team === 'Brentford' && e.commence_time.includes('12:30')); // the 15:00 copy has no prices
+  const away = main.bookmakers.map((b) => [b.key, b.markets.find((m) => m.key === 'h2h').outcomes.find((o) => /^Newcastle/.test(o.name))]);
+  const mine = away.find(([k]) => k === 'bet365')[1];
+  assert.equal(t.row(0)['First price'], mine.open_price);
+  assert.equal(t.row(0)['Closing price'], mine.close_price);
+  assert.ok(Math.abs(t.row(0)['Average close'] - away.reduce((n, [, o]) => n + o.close_price, 0) / 4) < 1e-9); // "Newcastle" and "Newcastle United"
+  assert.equal(t.row(0).Bookmakers, 4);
+  assert.equal(t.row(0).Note, 'Brentford v Newcastle, 12:30');
+  assert.match(t.row(1).Note, /^Liverpool v Tottenham/);
+  assert.ok(t.row(1)['Closing price'] > 1);
+  assert.ok(t.row(2)['Closing price'] > 1, 'no bookmaker named: the average stands in');
+  assert.equal(t.row(2)['Closing price'], t.row(2)['Average close']);
+  assert.deepEqual([t.row(0)['Price taken'], t.row(0).Difference], [2, ''], 'what the person typed and the sheet formula are left alone');
+  assert.match(t.said[0], /3 bets.*1 day.*50.*49,539/s);
+  assert.match(t.grid[1][1], /^Last run: .*3 bets filled in for 50 tokens\. 49,489 left\.$/);
+});
+
+test('closing odds: Cancel spends nothing, and neither do rows already filled, days to come or an empty table', () => {
+  const no = tracker([bet('Brentford', 'Match winner', 'Draw', 'bet365')], { answer: 'CANCEL' });
+  assert.equal(no.paid.length, 0);
+  assert.equal(no.row(0)['Closing price'], '');
+  const filled = tracker([bet('Brentford', 'Match winner', 'Draw', 'bet365', { first: 3.7, close: 3.8 })]);
+  assert.equal(filled.paid.length, 0);
+  assert.match(filled.said[0], /Nothing to fill in/);
+  const later = tracker([bet('Brentford', 'Match winner', 'Draw', 'bet365', { date: new Date(Date.now() + 86400000) })]);
+  assert.equal(later.paid.length, 0);
+  assert.match(later.row(0).Note, /morning after/);
+  assert.equal(tracker([]).paid.length, 0);
+});
+
+test('closing odds: what cannot be matched says why, in plain words', () => {
+  const t = tracker([
+    bet('Brentfrod', 'Match winner', 'Draw', 'bet365'),
+    bet('Brentford', 'Over/under', '2.5', 'bet365'),
+    bet('Brentford', 'Match winner', 'Arsenal', 'bet365'),
+    bet('Brentford', 'Match winner', 'Draw', 'Betfred'),
+    bet('Brentford U21', 'Match winner', 'Draw', 'bet365'),
+    bet('Brentford', 'Match winner', 'Draw', 'bet365', { date: '19/12/2026' }),
+    bet('Brentford', 'Match winner', 'Draw', 'bet365', { competition: 'Premiership of Mars' }),
+  ]);
+  assert.match(t.row(0).Note, /No match by that name.*Brentford v Newcastle/);
+  assert.match(t.row(1).Note, /Over 2\.5/);
+  assert.match(t.row(2).Note, /Brentford, Draw or Newcastle/);
+  assert.match(t.row(3).Note, /Betfred/);
+  assert.equal(t.row(3)['Closing price'], '');
+  assert.ok(t.row(3)['Average close'] > 1, 'the average is still given');
+  assert.match(t.row(4).Note, /Brentford U21 v Crystal Palace U21/);
+  assert.match(t.row(5).Note, /date/i);
+  assert.match(t.row(6).Note, /Competition/);
+});
+
+test('closing odds: a second page is asked for only while a bet is still to find, and a failure keeps what was filled', () => {
+  const body = JSON.parse(fixture('v2-historical-closing.page.json'));
+  const pages = [{ ...body, meta: { ...body.meta, next_cursor: 'c1' }, data: body.data.slice(0, 1) }, { ...body, data: body.data.slice(1) }];
+  const answer = (second) => (url) => {
+    if (url.includes('/v2/bookmakers')) return response(200, '{"data":[{"key":"bet365","name":"bet365"}]}');
+    if (url.includes('quote=true')) return response(200, '{"cost":50,"remaining":1000}');
+    return url.includes('cursor=c1') ? second : response(200, JSON.stringify(pages[0]), { 'X-Tokens-Cost': '50', 'X-Tokens-Remaining': '950' });
+  };
+  const ok = response(200, JSON.stringify(pages[1]), { 'X-Tokens-Cost': '50', 'X-Tokens-Remaining': '900' });
+  assert.equal(tracker([bet('Brentford', 'Match winner', 'Draw', 'bet365')], { reply: answer(ok) }).paid.length, 1);
+  const two = tracker([bet('Brentford', 'Match winner', 'Draw', 'bet365'), bet('Leeds', 'Match winner', 'Leeds', 'bet365')], { reply: answer(ok) });
+  assert.equal(two.paid.length, 2);
+  assert.ok(two.row(1)['Closing price'] > 1);
+  assert.match(two.grid[1][1], /for 100 tokens\. 900 left\.$/);
+  const broke = tracker([bet('Brentford', 'Match winner', 'Draw', 'bet365'), bet('Leeds', 'Match winner', 'Leeds', 'bet365')],
+    { reply: answer(response(402, fixture('error-402.insufficient_tokens.json'))) });
+  assert.ok(broke.row(0)['Closing price'] > 1);
+  assert.match(broke.row(1).Note, /insufficient_tokens/);
+});
+

@@ -199,3 +199,184 @@ function redact_(text, key) {
 function validKey_(key) {
   return /^[\x21-\x7e]+$/.test(key);
 }
+
+// ---- The closing odds tracker: bets typed in rows, each one's prices looked up in that day's closing odds. ----
+
+// The headings the tracker's table needs, in any order and with other columns between them.
+const BET_HEADINGS = ['date', 'competition', 'match', 'market', 'pick', 'bookmaker', 'first price', 'closing price',
+  'average close', 'bookmakers', 'note'];
+// Each competition's sport keys: the same one is kept under several names, and a key also covers longer ones it starts.
+const COMPETITIONS = {
+  'Premier League': ['soccer_premier_league', 'soccer_english_premier_league', 'soccer_england_premier_league'],
+  Championship: ['soccer_the_championship', 'soccer_england_championship', 'soccer_english_championship', 'soccer_championship'],
+  'League One': ['soccer_league_one', 'soccer_english_league_one', 'soccer_england_league_one'],
+  'League Two': ['soccer_league_two', 'soccer_english_league_two', 'soccer_england_league_two'],
+  'FA Cup': ['soccer_fa_cup', 'soccer_english_fa_cup', 'soccer_england_fa_cup'],
+  'League Cup': ['soccer_efl_cup', 'soccer_carabao_cup', 'soccer_english_league_cup', 'soccer_england_efl_cup'],
+  'Scottish Premiership': ['soccer_scottish_premiership', 'soccer_scotland_premiership', 'soccer_premiership'],
+  'Champions League': ['soccer_uefa_champions_league', 'soccer_uefa_club_competitions_champions_league', 'soccer_champions_league'],
+  'Europa League': ['soccer_uefa_europa_league', 'soccer_uefa_club_competitions_europa_league', 'soccer_europa_league'],
+  'Conference League': ['soccer_uefa_conference_league', 'soccer_uefa_club_competitions_conference_league',
+    'soccer_europa_conference_league', 'soccer_conference_league'],
+  'La Liga': ['soccer_spain_la_liga', 'soccer_laliga', 'soccer_la_liga'],
+  'Serie A': ['soccer_serie_a', 'soccer_italy_serie_a', 'soccer_italian_serie_a'],
+  Bundesliga: ['soccer_bundesliga', 'soccer_germany_bundesliga', 'soccer_german_bundesliga'],
+  'Ligue 1': ['soccer_ligue_1', 'soccer_france_ligue_1', 'soccer_french_ligue_1'],
+  Eredivisie: ['soccer_eredivisie', 'soccer_europe_netherlands_eredivisie', 'soccer_netherlands_eredivisie'],
+  'Primeira Liga': ['soccer_primeira_liga', 'soccer_portugal_primeira_liga', 'soccer_portuguese_primeira_liga'],
+  MLS: ['soccer_mls', 'soccer_us_major_league_soccer'],
+  NFL: ['american_football_nfl'],
+  NBA: ['basketball_nba'],
+  NHL: ['ice_hockey_nhl'],
+};
+const BET_MARKETS = {
+  'Match winner': ['h2h'],
+  'Over/under': ['over_under', 'over_under_points'],
+  'Both teams to score': ['btts'],
+};
+const MAX_SPORTS = 20; // the API's most sport keys in one call
+const NOT_REAL = /esoccer|efootball|esports|virtual|_srl|matchday_statistics|2k|cyber/; // computer games and markets on statistics
+const TEAM_KIND = /^(u\d\d|w|res|youth)$/; // a word that makes it another team of the same club
+const NAME_WORDS = {
+  fc: '', afc: '', cf: '', sc: '', the: '', al: '', women: 'w', ladies: 'w', reserves: 'res', r: 'res', ii: 'res', utd: 'united',
+  man: 'manchester', nottm: 'nottingham', sheff: 'sheffield', weds: 'wednesday', wolverhampton: 'wolves', brom: 'bromwich',
+  spurs: 'tottenham', qpr: 'queens park rangers', psg: 'paris saint germain', sg: 'saint germain', st: 'saint', atl: 'atletico',
+  barca: 'barcelona', hearts: 'heart of midlothian', boro: 'middlesbrough', middlesbro: 'middlesbrough',
+};
+
+/** A team name as plain words, so "Man Utd" and "Manchester United" read the same. */
+function words_(name) {
+  return String(cell_(name)).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f'’.]/g, '')
+    .replace(/&/g, ' and ').split(/[^a-z0-9]+/)
+    .map(function (w) { return Object.prototype.hasOwnProperty.call(NAME_WORDS, w) ? NAME_WORDS[w] : w; })
+    .join(' ').split(' ').filter(Boolean);
+}
+
+/** How well what was typed fits a team's name: 2 the same words, 1 all the words of the shorter one, 0 no. */
+function teamFit_(typed, name) {
+  const a = words_(typed);
+  const b = words_(name);
+  const inA = function (w) { return a.indexOf(w) >= 0; };
+  const inB = function (w) { return b.indexOf(w) >= 0; };
+  if (!a.length || !b.length) return 0;
+  if (a.concat(b).some(function (w) { return TEAM_KIND.test(w) && !(inA(w) && inB(w)); })) return 0;
+  return (a.every(inB) ? 1 : 0) + (b.every(inA) ? 1 : 0);
+}
+
+/** The match a person means by one team or "Home v Away": { event }, or { note } when it is none or several. */
+function findMatch_(events, typed) {
+  const sides = String(cell_(typed)).split(/\s+(?:v|vs|versus|-|–)\.?\s+/i);
+  function fit(ev) {
+    const h = ev.home_team;
+    const a = ev.away_team;
+    if (sides.length < 2) return Math.max(teamFit_(typed, h), teamFit_(typed, a));
+    return Math.max(Math.min(teamFit_(sides[0], h), teamFit_(sides[1], a)), Math.min(teamFit_(sides[0], a), teamFit_(sides[1], h)));
+  }
+  const best = Math.max.apply(null, events.map(fit).concat(0));
+  const found = best ? events.filter(function (ev) { return fit(ev) === best; }) : [];
+  // Most bookmakers first: the best known matches, and of a match kept twice (once with a wrong start) the real one.
+  const names = distinct_((best ? found : events.slice()).sort(function (x, y) {
+    return (y.bookmakers || []).length - (x.bookmakers || []).length;
+  }).map(matchName_));
+  if (!best) return { note: 'No match by that name that day' + (names.length ? '. Some that were: ' + names.slice(0, 6).join('; ') : '') + '.' };
+  const other = found.filter(function (ev) { return !(teamFit_(ev.home_team, found[0].home_team) && teamFit_(ev.away_team, found[0].away_team)); });
+  if (other.length) return { note: 'More than one match fits. Type both teams: ' + names.slice(0, 6).join('; ') + '.' };
+  return { event: found[0] };
+}
+
+function matchName_(ev) {
+  return ev.home_team + ' v ' + ev.away_team;
+}
+
+function distinct_(list) {
+  return list.filter(function (x, i) { return list.indexOf(x) === i; });
+}
+
+/** Which side of a match a name is: home, away, draw, or '' when it cannot be told. */
+function sideOf_(name, ev) {
+  const t = String(cell_(name)).trim().toLowerCase();
+  if (/^(the )?(draw|tie|x)$/.test(t)) return 'draw';
+  if (/^(home|1)$/.test(t)) return 'home';
+  if (/^(away|2)$/.test(t)) return 'away';
+  function likeness(team) { // the shared words, but not one both teams have, such as "women"
+    const a = words_(t).filter(isName);
+    const b = words_(team).filter(isName);
+    return 2 * a.filter(function (w) { return b.indexOf(w) >= 0; }).length / (a.length + b.length || 1);
+  }
+  function isName(w) { return !TEAM_KIND.test(w); }
+  const h = likeness(ev.home_team);
+  const a = likeness(ev.away_team);
+  return h === a ? '' : h > a ? 'home' : 'away';
+}
+
+/** A test for the outcomes a pick means, or a string saying how to type it. */
+function pickTest_(market, pick, ev) {
+  const text = String(cell_(pick)).trim();
+  if (market === 'Match winner') {
+    const side = sideOf_(text, ev);
+    if (!side) return 'Type the pick as ' + ev.home_team + ', Draw or ' + ev.away_team + '.';
+    return function (o) { return sideOf_(o.name, ev) === side; };
+  }
+  if (market === 'Both teams to score') {
+    if (!/^(yes|no)$/i.test(text)) return 'Type the pick as Yes or No.';
+    return function (o) { return String(o.name).toLowerCase() === text.toLowerCase(); };
+  }
+  const line = /^(over|under)\s*(\d+(?:\.\d+)?)\s*(\w*)/i.exec(text);
+  if (!line) return 'Type the pick as Over 2.5 or Under 2.5.';
+  return function (o) {
+    const is = /^(over|under)\s+(\d+(?:\.\d+)?)\s*(\w*)/i.exec(o.name);
+    if (!is || is[1].toLowerCase() !== line[1].toLowerCase() || Number(is[2]) !== Number(line[2])) return false;
+    return line[3] ? is[3].toLowerCase() === line[3].toLowerCase() : /^(goals|points|)$/i.test(is[3]); // never corners or cards
+  };
+}
+
+/** The table's place in a sheet's values: its heading row, and each heading's column. Null when it is not there. */
+function betTable_(values) {
+  for (let row = 0; row < values.length; row++) {
+    const col = {};
+    values[row].forEach(function (v, c) { col[String(v).trim().toLowerCase()] = c; });
+    if (BET_HEADINGS.every(function (h) { return h in col; })) return { row: row, col: col };
+  }
+  return null;
+}
+
+/** One bet's cells from a page of closing odds: { cells }, or { note } when it is not on this page. */
+function closingCells_(events, bet, start) {
+  const found = findMatch_(events, bet.match);
+  if (!found.event) return found;
+  const ev = found.event;
+  const wanted = pickTest_(bet.market, bet.pick, ev);
+  const name = matchName_(ev) + ', ' + start(ev.commence_time);
+  if (typeof wanted === 'string') return { cells: { note: name + '. ' + wanted } };
+  const prices = [];
+  (ev.bookmakers || []).forEach(function (b) {
+    const outcomes = [];
+    (b.markets || []).forEach(function (m) {
+      if (BET_MARKETS[bet.market].indexOf(m.key) >= 0) Array.prototype.push.apply(outcomes, m.outcomes || []);
+    });
+    const o = outcomes.filter(function (x) { return x.close_price > 1 && wanted(x); })[0];
+    if (o) prices.push({ key: b.key, first: o.open_price, close: o.close_price });
+  });
+  if (!prices.length) return { cells: { note: name + '. No closing price for that pick.' } };
+  function mean(field) {
+    return prices.reduce(function (sum, p) { return sum + p[field]; }, 0) / prices.length;
+  }
+  const cells = { 'average close': mean('close'), bookmakers: prices.length, note: name };
+  const mine = bet.bookmaker ? prices.filter(function (p) { return p.key === bet.bookmaker; })[0] : { first: mean('first'), close: mean('close') };
+  if (mine) {
+    cells['first price'] = mine.first;
+    cells['closing price'] = mine.close;
+  } else {
+    cells.note = name + '. No closing price at ' + bet.named + ' for that pick.';
+  }
+  return { cells: cells };
+}
+
+/** 49539 as "49,539"; anything else as it is ("unlimited"). */
+function thousands_(n) {
+  return String(n).replace(/\B(?=(\d{3})+$)/g, ',');
+}
+
+function count_(n, one) {
+  return n + ' ' + one + (n === 1 ? '' : 's');
+}
