@@ -31,6 +31,7 @@ function addon({ key = KEY, reply = () => response(200, '{}') } = {}) {
   const calls = [];
   const slept = [];
   const menu = [];
+  const at = { cell: 'A1' }; // the cell the formula sits in
   const ctx = vm.createContext({
     UrlFetchApp: { fetch: (url, options) => { calls.push({ url, options }); return reply(url, calls.length); } },
     PropertiesService: {
@@ -40,16 +41,27 @@ function addon({ key = KEY, reply = () => response(200, '{}') } = {}) {
         deleteProperty: (k) => props.delete(k),
       }),
     },
-    CacheService: { getScriptCache: () => ({ get: (k) => cache.get(k) ?? null, put: (k, v) => cache.set(k, v) }) },
+    CacheService: { getScriptCache: () => ({
+      get: (k) => cache.get(k) ?? null,
+      put: (k, v) => cache.set(k, v),
+      putAll: (o, seconds) => { assert.ok(seconds <= 21600); for (const [k, v] of Object.entries(o)) { assert.ok(v.length <= 100000); cache.set(k, v); } },
+      remove: (k) => cache.delete(k),
+    }) },
     Utilities: {
       DigestAlgorithm: { SHA_256: 'SHA_256' },
       Charset: { UTF_8: 'UTF_8' },
       computeDigest: (alg, value) => Array.from(new Int8Array(crypto.createHash('sha256').update(value).digest())),
       base64EncodeWebSafe: (bytes) => Buffer.from(bytes).toString('base64url'),
+      base64Encode: (bytes) => Buffer.from(bytes).toString('base64'),
+      base64Decode: (text) => Array.from(Buffer.from(text, 'base64')),
+      newBlob: (data) => ({ bytes: Buffer.from(data) }),
+      gzip: (blob) => ({ getBytes: () => Array.from(zlib.gzipSync(blob.bytes)) }),
       ungzip: (blob) => ({ getDataAsString: () => zlib.gunzipSync(blob.bytes).toString('utf8') }),
       sleep: (ms) => slept.push(ms),
     },
     SpreadsheetApp: {
+      getActive: () => ({ getId: () => 'doc-1' }),
+      getActiveRange: () => ({ getA1Notation: () => at.cell, getSheet: () => ({ getSheetId: () => 7 }) }),
       getUi: () => ({
         createAddonMenu() {
           const m = { addItem: (label, fn) => { menu.push(fn); return m; }, addToUi: () => {} };
@@ -61,7 +73,7 @@ function addon({ key = KEY, reply = () => response(200, '{}') } = {}) {
   for (const file of ['Logic.js', 'Code.gs']) {
     vm.runInContext(fs.readFileSync(path.join(src, file), 'utf8'), ctx, { filename: file });
   }
-  return { ctx, props, cache, calls, slept, menu };
+  return { ctx, props, cache, calls, slept, menu, at };
 }
 
 test('board request: ranges and comma lists become query values; aliases pass', () => {
@@ -151,6 +163,101 @@ test('the cache: a repeat is not fetched, another key is, and no key is stored',
   b.cache.set(...a.cache.entries().next().value);
   b.ctx.ODDSRELAY_ODDS('bog', 'horse_racing', '', '', '', '');
   assert.equal(b.calls.length, 2);
+});
+
+// A dutching reply in the API's shape: two legs of one dutch, and when each bookmaker's board was last read.
+const DUTCHING = JSON.stringify({
+  meta: { last_seen: { b_one: { american_football: '2026-12-24T21:13:09Z', american: 'wrong' }, b_two: { soccer: 'wrong' } } },
+  data: [{ event_id: 'or_evt_1', sport_key: 'american_football_nfl', sport_title: 'NFL', commence_time: '2026-12-27T18:00:00Z',
+    home_team: 'Home', away_team: 'Away', markets: [{ key: 'h2h', outcomes: [
+      { name: 'Home', back: [{ bookmaker: 'b_one', price: 2.1, link: 'https://example.com/1', dutch_id: '528e4865' }] },
+      { name: 'Away', back: [{ bookmaker: 'b_two', price: 2.05, link: null, dutch_id: '528e4865' }] }] }] }],
+});
+const spend = { 'x-tokens-cost': '395', 'X-Tokens-Remaining': '47215' };
+const boardReply = (body = DUTCHING, headers = spend) => (url) => (url.includes('quote=true')
+  ? response(200, '{"cost":395,"remaining":47610}') : response(200, body, headers));
+const load = (a, box, sports = '') => plain(a.ctx.ODDSRELAY_ODDS('dutching', sports, 'b_one,b_two', '', 'h2h', 500, box));
+
+test('a refresh box: unticked asks for nothing; ticked loads once and says what it cost', () => {
+  const a = addon({ reply: boardReply() });
+  assert.deepEqual(load(a, false)[0].slice(0, 5), ['Off', '', '', '', '']);
+  assert.equal(load(a, false).length, 1);
+  assert.equal(a.calls.length, 0);
+
+  const rows = load(a, true);
+  assert.equal(a.calls.length, 2);
+  assert.equal(rows[0][0], 'Loaded');
+  assert.match(rows[0][1], /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
+  assert.deepEqual(rows[0].slice(2, 5), [395, 47215, '']);
+  assert.deepEqual(rows[1].slice(-4), ['Dutch id', 'Event id', 'Last read', 'Sport key']);
+  assert.ok(!rows[1].includes('Link'));
+  assert.deepEqual(rows[2], ['2026-12-27T18:00:00Z', 'NFL', 'Home v Away', 'h2h', 'Home', '', 'back', 'b_one', 2.1, '', '', '',
+    '528e4865', 'or_evt_1', '2026-12-24T21:13:09Z', 'american_football_nfl']);
+  assert.equal(rows[3][14], ''); // no read time for this bookmaker on this sport: never another sport's
+  assert.ok(rows.every((r) => r.length === rows[0].length));
+  assert.ok(!JSON.stringify(rows).includes('example.com'));
+});
+
+test('a ticked box spends once: recalculating or editing filters replays what it loaded', () => {
+  const a = addon({ reply: boardReply() });
+  const first = load(a, true);
+  assert.deepEqual(load(a, true), first);
+  const edited = load(a, true, 'tennis');
+  assert.equal(a.calls.length, 2);
+  assert.match(edited[0][4], /filters have changed/i);
+  assert.deepEqual(edited.slice(1), first.slice(1));
+  // Unticking forgets it, so ticking again loads the new filters.
+  load(a, false, 'tennis');
+  assert.equal(load(a, true, 'tennis')[0][4], '');
+  assert.equal(a.calls.length, 4);
+  assert.match(a.calls[3].url, /sports=tennis/);
+  // Each formula keeps its own reply.
+  a.at.cell = 'B9';
+  load(a, true, 'tennis');
+  assert.equal(a.calls.length, 6);
+  assert.ok([...a.cache.keys(), ...a.cache.values()].every((s) => !s.includes(KEY)));
+});
+
+test('a large reply is kept in pieces and comes back whole; a lost piece loads again', () => {
+  const big = JSON.parse(DUTCHING);
+  for (let i = 0; i < 9000; i++) {
+    big.data.push({ ...big.data[0], event_id: `or_evt_${crypto.createHash('sha1').update(String(i)).digest('hex')}` });
+  }
+  const a = addon({ reply: boardReply(JSON.stringify(big)) });
+  const first = load(a, true);
+  assert.ok(a.cache.size > 2);
+  assert.deepEqual(load(a, true), first);
+  assert.equal(a.calls.length, 2);
+  a.cache.delete([...a.cache.keys()].at(-1));
+  load(a, true);
+  assert.equal(a.calls.length, 4);
+});
+
+test('a refresh box says what went wrong in the table, never #ERROR!', () => {
+  const none = addon({ key: null });
+  assert.equal(load(none, false)[0][0], 'Off');
+  const noKey = load(none, true);
+  assert.equal(noKey.length, 1);
+  assert.equal(noKey[0][0], 'Problem');
+  assert.match(noKey[0][4], /no API key saved/);
+  assert.equal(none.calls.length, 0);
+
+  const dear = addon({ reply: () => response(200, '{"cost":900}') });
+  assert.match(load(dear, true)[0][4], /cost 900 tokens, above the cap of 500/);
+  assert.equal(dear.calls.length, 1);
+  const spent = addon({ reply: () => response(402, fixture('error-402.insufficient_tokens.json')) });
+  assert.match(load(spent, true)[0][4], /insufficient_tokens/);
+  const echo = addon({ reply: () => { throw new Error(`boom ${KEY}`); } });
+  assert.ok(!JSON.stringify(load(echo, true)).includes(KEY));
+});
+
+test('the cost formula asks for a quote and nothing else', () => {
+  const a = addon({ reply: boardReply() });
+  assert.equal(a.ctx.ODDSRELAY_COST('dutching', 'soccer', [['bet365'], ['coral']], '', 'h2h'), 395);
+  assert.deepEqual(a.calls.map((c) => c.url), [
+    'https://api.oddsrelay.io/v2/odds/dutching?region=uk&sports=soccer&bookmakers=bet365%2Ccoral&markets=h2h&quote=true']);
+  a.ctx.ODDSRELAY_COST('dutching', 'soccer', [['bet365'], ['coral']], '', 'h2h');
+  assert.equal(a.calls.length, 1); // kept for a minute, like any reply
 });
 
 test('error cells: no key, refused key, 402, rate limits; the key never shows', () => {

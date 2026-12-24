@@ -12,6 +12,9 @@ const DEFAULT_MAX_TOKENS = 500;
 
 const BOARD_HEADER = ['Commence time', 'Sport', 'Event', 'Market', 'Outcome', 'Line', 'Side', 'Venue', 'Price',
   'Available', 'Places', 'Place fraction', 'Dutch id', 'Link', 'Event id'];
+// The table a refresh box fills: the board without its links, then when each price was read and the event's sport key.
+const SHEET_HEADER = BOARD_HEADER.filter(function (h) { return h !== 'Link'; }).concat('Last read', 'Sport key');
+const FILTERS_CHANGED = 'The filters have changed since these prices were loaded. Untick the box and tick it to load them.';
 const SPORTS_HEADER = ['Key', 'Group', 'Title', 'Active', 'Outrights', 'Markets'];
 const BOOKMAKERS_HEADER = ['Key', 'Name', 'Exchange'];
 
@@ -86,16 +89,45 @@ function quoteRefusal_(quote, cap) {
 
 /** A matched board (envelope or bare) to rows under BOARD_HEADER: one row per back or lay offer. */
 function boardRows_(body) {
+  return [BOARD_HEADER].concat(offerRows_(body, function (row) { return row; }));
+}
+
+/** The same rows under SHEET_HEADER. */
+function sheetRows_(body) {
+  const link = BOARD_HEADER.indexOf('Link');
+  const venue = BOARD_HEADER.indexOf('Venue');
+  const seen = (body && body.meta && body.meta.last_seen) || {};
+  return [SHEET_HEADER].concat(offerRows_(body, function (row, ev) {
+    return row.filter(function (_, i) { return i !== link; }).concat(lastRead_(seen[row[venue]], ev.sport_key), cell_(ev.sport_key));
+  }));
+}
+
+/** When a bookmaker's board for this event's sport was last read: its entry for the sport the key is, or starts with. */
+function lastRead_(bySport, sportKey) {
+  const key = String(sportKey);
+  const sport = Object.keys(bySport || {}).filter(function (s) { return key === s || key.indexOf(s + '_') === 0; })
+    .sort(function (a, b) { return b.length - a.length; })[0];
+  return sport ? cell_(bySport[sport]) : '';
+}
+
+/** The first row of a refresh box's table: state, when it was read, tokens spent, tokens left, a note. */
+function statusRow_(state, at, cost, left, note) {
+  const row = [state, at, cost, left, note].map(cell_);
+  while (row.length < SHEET_HEADER.length) row.push('');
+  return row;
+}
+
+function offerRows_(body, finish) {
   const events = Array.isArray(body) ? body : (body && body.data) || [];
-  const rows = [BOARD_HEADER];
+  const rows = [];
   events.forEach(function (ev) {
     const name = ev.home_team && ev.away_team ? ev.home_team + ' v ' + ev.away_team : ev.event_name || ev.venue;
     (ev.markets || []).forEach(function (market) {
       (market.outcomes || []).forEach(function (o) {
         function add(side, x) {
-          rows.push([ev.commence_time, ev.sport_title, name, market.key, o.name, o.point, side,
+          rows.push(finish([ev.commence_time, ev.sport_title, name, market.key, o.name, o.point, side,
             x.bookmaker || x.exchange, x.price, x.available, x.places, x.place_fraction, x.dutch_id, x.link,
-            ev.event_id].map(cell_));
+            ev.event_id].map(cell_), ev));
         }
         (o.back || []).forEach(function (x) { add('back', x); });
         const lay = o.lay;

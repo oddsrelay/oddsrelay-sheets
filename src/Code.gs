@@ -6,6 +6,8 @@
 
 const KEY_PROPERTY = 'ODDSRELAY_KEY';
 const CACHE_SECONDS = 60;
+const KEEP_SECONDS = 21600; // what a refresh box loaded; six hours is the longest CacheService keeps anything
+const KEEP_CHUNK = 90000; // CacheService keeps at most 100 KB under one name
 const MAX_RETRY_WAIT_S = 5; // a formula has 30 seconds in all, so only a short Retry-After is waited out
 const SPORTS_BUDGET_MS = 20000;
 
@@ -85,12 +87,34 @@ function refreshFormulas() {
  * @param {string} exchanges Exchange keys, comma-separated or a range.
  * @param {string} markets Market keys such as h2h, comma-separated or a range.
  * @param {number} max_tokens Refuse the call when it would cost more tokens than this. Blank for the default.
- * @return Rows with a header.
+ * @param {boolean} refresh Optional: a cell with a tick box. Ticked loads once; untick and tick again to refresh.
+ * @return Rows with a header. With a refresh cell, a first row says when it was read, its cost and the tokens left.
  * @customfunction
  */
-function ODDSRELAY_ODDS(type, sports, bookmakers, exchanges, markets, max_tokens) {
+function ODDSRELAY_ODDS(type, sports, bookmakers, exchanges, markets, max_tokens, refresh) {
+  function ask() {
+    const req = boardRequest_(type, { sports: sports, bookmakers: bookmakers, exchanges: exchanges, markets: markets });
+    return { path: req.path, params: req.params, cap: maxTokensParam_(max_tokens) };
+  }
+  if (cell_(refresh) !== '') return ticked_(refresh, ask);
+  const req = ask();
+  return boardRows_(getJson_(req.path, req.params, req.cap));
+}
+
+/**
+ * What a matched board would cost in tokens with these filters. Asking costs nothing.
+ *
+ * @param {string} type Board: standard, 2up, dutching, each-way, extra-place or bog.
+ * @param {string} sports Sport keys or prefixes, comma-separated or a range (see ODDSRELAY_SPORTS).
+ * @param {string} bookmakers Bookmaker keys, comma-separated or a range (see ODDSRELAY_BOOKMAKERS).
+ * @param {string} exchanges Exchange keys, comma-separated or a range.
+ * @param {string} markets Market keys such as h2h, comma-separated or a range.
+ * @return A number of tokens.
+ * @customfunction
+ */
+function ODDSRELAY_COST(type, sports, bookmakers, exchanges, markets) {
   const req = boardRequest_(type, { sports: sports, bookmakers: bookmakers, exchanges: exchanges, markets: markets });
-  return boardRows_(getJson_(req.path, req.params, maxTokensParam_(max_tokens)));
+  return getJson_(req.path, Object.assign(req.params, { quote: 'true' }), null).cost;
 }
 
 /**
@@ -130,28 +154,98 @@ function readKey_() {
   return PropertiesService.getUserProperties().getProperty(KEY_PROPERTY) || '';
 }
 
-/** GET a route as JSON: cached briefly, and quoted first when cap is a number. */
-function getJson_(path, params, cap) {
-  const key = readKey_();
+/**
+ * A board for a formula with a refresh box: a status row, then the table. Unticked, nothing is asked for. Ticked, the
+ * board is loaded once and kept for this cell until the box is unticked, so editing a filter, recalculating or
+ * reopening the spreadsheet spends nothing more. A failure is said in the status row, not as #ERROR!.
+ */
+function ticked_(refresh, ask) {
+  try {
+    const key = readKey_();
+    const cell = SpreadsheetApp.getActiveRange(); // in a formula: the cell it sits in
+    const slot = cacheId_([key, SpreadsheetApp.getActive().getId(), cell.getSheet().getSheetId(), cell.getA1Notation()]);
+    if (refresh === false) {
+      CacheService.getScriptCache().remove(slot);
+      return [statusRow_('Off')];
+    }
+    const req = ask();
+    const url = buildUrl_(req.path, req.params);
+    const kept = readKept_(slot);
+    if (kept && kept.refresh === refresh) {
+      if (kept.url !== url) kept.rows[0][4] = FILTERS_CHANGED;
+      return kept.rows;
+    }
+    const reply = quotedReply_(key, req.path, req.params, req.cap);
+    const left = headerValue_(reply.headers, 'X-Tokens-Remaining');
+    const status = statusRow_('Loaded', new Date().toISOString().replace(/\.\d+Z$/, 'Z'),
+      Number(headerValue_(reply.headers, 'X-Tokens-Cost')), isNaN(left) ? left : Number(left));
+    const rows = [status].concat(sheetRows_(JSON.parse(reply.text)));
+    keep_(slot, { refresh: refresh, url: url, rows: rows });
+    return rows;
+  } catch (e) {
+    return [statusRow_('Problem', '', '', '', String(e && e.message ? e.message : e).replace(/^OddsRelay: /, ''))];
+  }
+}
+
+/** Keeps a value in the script cache for as long as Google allows, gzipped and in pieces that fit it. */
+function keep_(id, value) {
+  const text = Utilities.base64Encode(Utilities.gzip(Utilities.newBlob(JSON.stringify(value))).getBytes());
+  const parts = {};
+  let n = 0;
+  for (; n * KEEP_CHUNK < text.length; n++) parts[id + n] = text.slice(n * KEEP_CHUNK, (n + 1) * KEEP_CHUNK);
+  parts[id] = String(n);
+  try {
+    CacheService.getScriptCache().putAll(parts, KEEP_SECONDS);
+  } catch (e) {
+    // Best effort, as in getJson_: what is not kept is loaded again the next time the formula runs.
+  }
+}
+
+/** What keep_ stored, or null when any piece of it has gone. */
+function readKept_(id) {
+  const cache = CacheService.getScriptCache();
+  const count = Number(cache.get(id));
+  let text = '';
+  for (let i = 0; i < count; i++) {
+    const part = cache.get(id + i);
+    if (!part) return null;
+    text += part;
+  }
+  if (!text) return null;
+  return JSON.parse(Utilities.ungzip(Utilities.newBlob(Utilities.base64Decode(text), 'application/x-gzip'))
+    .getDataAsString('UTF-8'));
+}
+
+// The script cache is shared by everyone using the add-on, so entries are named by a hash that includes the key:
+// each key sees only its own results, and the key itself is never stored.
+function cacheId_(parts) {
+  return 'or1:' + Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,
+    parts.join(' '), Utilities.Charset.UTF_8));
+}
+
+/** One paid GET: refused without a key, with a key in an argument, or when a free quote is above the cap. */
+function quotedReply_(key, path, params, cap) {
   if (!key) throw new Error('OddsRelay: no API key saved. Open Extensions > OddsRelay > Set API key.');
   const values = Object.keys(params).map(function (k) { return String(params[k]); });
   if (values.some(function (v) { return v.indexOf(key) >= 0; })) {
     throw new Error('OddsRelay: a formula argument holds your API key. Take it out of the formula.');
   }
-  const url = buildUrl_(path, params);
-  // The script cache is shared by everyone using the add-on, so entries are keyed on a hash of key and URL:
-  // each key sees only its own results, and the key itself is never stored.
-  const cache = CacheService.getScriptCache();
-  const id = 'or1:' + Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,
-    key + ' ' + url, Utilities.Charset.UTF_8));
-  const hit = cache.get(id);
-  if (hit) return JSON.parse(hit);
   if (cap !== null) {
-    const quote = JSON.parse(request_(buildUrl_(path, Object.assign({}, params, { quote: 'true' })), key));
+    const quote = JSON.parse(request_(buildUrl_(path, Object.assign({}, params, { quote: 'true' })), key).text);
     const refusal = quoteRefusal_(quote, cap);
     if (refusal) throw new Error(refusal);
   }
-  const text = request_(url, key);
+  return request_(buildUrl_(path, params), key);
+}
+
+/** GET a route as JSON: cached briefly, and quoted first when cap is a number. */
+function getJson_(path, params, cap) {
+  const key = readKey_();
+  const cache = CacheService.getScriptCache();
+  const id = cacheId_([key, buildUrl_(path, params)]);
+  const hit = key && cache.get(id);
+  if (hit) return JSON.parse(hit);
+  const text = quotedReply_(key, path, params, cap).text;
   try {
     cache.put(id, text, CACHE_SECONDS);
   } catch (e) {
@@ -160,7 +254,7 @@ function getJson_(path, params, cap) {
   return JSON.parse(text);
 }
 
-/** One GET, with one short wait on a 429. Returns the body text of a 200; throws a cell-ready message otherwise. */
+/** One GET, with one short wait on a 429. Returns the text and headers of a 200; throws a cell-ready message otherwise. */
 function request_(url, key) {
   for (let attempt = 1; ; attempt++) {
     let res;
@@ -171,7 +265,7 @@ function request_(url, key) {
     }
     const status = res.getResponseCode();
     const text = bodyText_(res);
-    if (status === 200) return text;
+    if (status === 200) return { text: text, headers: res.getHeaders() };
     const wait = Number(headerValue_(res.getHeaders(), 'Retry-After'));
     if (status === 429 && attempt === 1 && wait > 0 && wait <= MAX_RETRY_WAIT_S) {
       Utilities.sleep(wait * 1000);
