@@ -157,15 +157,18 @@ function readKey_() {
 /**
  * A board for a formula with a refresh box: a status row, then the table. Unticked, nothing is asked for. Ticked, the
  * board is loaded once and kept for this cell until the box is unticked, so editing a filter, recalculating or
- * reopening the spreadsheet spends nothing more. A failure is said in the status row, not as #ERROR!.
+ * reopening the spreadsheet spends nothing more. One tick buys one load: when Google has dropped what was kept, the
+ * status row asks for a new tick. A failure is said in the status row, not as #ERROR!.
  */
 function ticked_(refresh, ask) {
   try {
     const key = readKey_();
     const cell = SpreadsheetApp.getActiveRange(); // in a formula: the cell it sits in
     const slot = cacheId_([key, SpreadsheetApp.getActive().getId(), cell.getSheet().getSheetId(), cell.getA1Notation()]);
+    const spent = PropertiesService.getUserProperties(); // which ticks have had their load: this outlives the cache
     if (refresh === false) {
       CacheService.getScriptCache().remove(slot);
+      spent.deleteProperty(slot);
       return [statusRow_('Off')];
     }
     const req = ask();
@@ -175,7 +178,15 @@ function ticked_(refresh, ask) {
       if (kept.url !== url) kept.rows[0][4] = FILTERS_CHANGED;
       return kept.rows;
     }
-    const reply = quotedReply_(key, req.path, req.params, req.cap);
+    if (spent.getProperty(slot) === String(refresh)) throw new Error(KEPT_NO_LONGER);
+    spent.setProperty(slot, String(refresh));
+    let reply;
+    try {
+      reply = quotedReply_(key, req.path, req.params, req.cap);
+    } catch (e) {
+      spent.deleteProperty(slot);
+      throw e;
+    }
     const left = headerValue_(reply.headers, 'X-Tokens-Remaining');
     const status = statusRow_('Loaded', new Date().toISOString().replace(/\.\d+Z$/, 'Z'),
       Number(headerValue_(reply.headers, 'X-Tokens-Cost')), isNaN(left) ? left : Number(left));
@@ -197,7 +208,7 @@ function keep_(id, value) {
   try {
     CacheService.getScriptCache().putAll(parts, KEEP_SECONDS);
   } catch (e) {
-    // Best effort, as in getJson_: what is not kept is loaded again the next time the formula runs.
+    // Best effort, as in getJson_: what is not kept needs a new tick the next time the formula runs.
   }
 }
 

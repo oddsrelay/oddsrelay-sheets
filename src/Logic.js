@@ -15,6 +15,7 @@ const BOARD_HEADER = ['Commence time', 'Sport', 'Event', 'Market', 'Outcome', 'L
 // The table a refresh box fills: the board without its links, then when each price was read and the event's sport key.
 const SHEET_HEADER = BOARD_HEADER.filter(function (h) { return h !== 'Link'; }).concat('Last read', 'Sport key');
 const FILTERS_CHANGED = 'The filters have changed since these prices were loaded. Untick the box and tick it to load them.';
+const KEPT_NO_LONGER = 'These prices are no longer kept. Untick the box and tick it to load them again.';
 const SPORTS_HEADER = ['Key', 'Group', 'Title', 'Active', 'Outrights', 'Markets'];
 const BOOKMAKERS_HEADER = ['Key', 'Name', 'Exchange'];
 

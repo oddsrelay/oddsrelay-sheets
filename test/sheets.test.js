@@ -218,7 +218,29 @@ test('a ticked box spends once: recalculating or editing filters replays what it
   assert.ok([...a.cache.keys(), ...a.cache.values()].every((s) => !s.includes(KEY)));
 });
 
-test('a large reply is kept in pieces and comes back whole; a lost piece loads again', () => {
+test('one tick buys one load: when the kept rows have gone it asks for a new tick, and spends nothing', () => {
+  const a = addon({ reply: boardReply() });
+  load(a, true);
+  a.cache.clear(); // six hours on, or dropped early
+  const gone = load(a, true);
+  assert.equal(a.calls.length, 2);
+  assert.equal(gone.length, 1);
+  assert.equal(gone[0][0], 'Problem');
+  assert.match(gone[0][4], /no longer kept\. Untick the box and tick it/);
+  load(a, false);
+  assert.equal(load(a, true)[0][0], 'Loaded');
+  assert.equal(a.calls.length, 4);
+
+  // A load that failed was never had, so the same tick can still get it.
+  let down = true;
+  const b = addon({ reply: (url) => { if (down) throw new Error('boom'); return boardReply()(url); } });
+  assert.equal(load(b, true)[0][0], 'Problem');
+  down = false;
+  assert.equal(load(b, true)[0][0], 'Loaded');
+  assert.ok([...a.props].every(([k, v]) => k === 'ODDSRELAY_KEY' || !(k + v).includes(KEY)));
+});
+
+test('a large reply is kept in pieces and comes back whole; without every piece it is not shown', () => {
   const big = JSON.parse(DUTCHING);
   for (let i = 0; i < 9000; i++) {
     big.data.push({ ...big.data[0], event_id: `or_evt_${crypto.createHash('sha1').update(String(i)).digest('hex')}` });
@@ -229,8 +251,8 @@ test('a large reply is kept in pieces and comes back whole; a lost piece loads a
   assert.deepEqual(load(a, true), first);
   assert.equal(a.calls.length, 2);
   a.cache.delete([...a.cache.keys()].at(-1));
-  load(a, true);
-  assert.equal(a.calls.length, 4);
+  assert.match(load(a, true)[0][4], /no longer kept/);
+  assert.equal(a.calls.length, 2);
 });
 
 test('a refresh box says what went wrong in the table, never #ERROR!', () => {
