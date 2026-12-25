@@ -447,7 +447,7 @@ const HEAD = ['Date', 'Competition', 'Match', 'Market', 'Pick', 'Bookmaker', 'Pr
   'Difference', 'Average close', 'Bookmakers', 'Note'];
 const DAY = new Date('2026-12-19T00:00:00Z');
 const bet = (match, market, pick, bookmaker, more = {}) =>
-  [more.date ?? DAY, more.competition ?? 'Premier League', match, market, pick, bookmaker, 2, more.first ?? '', more.close ?? '', '', '', '', ''];
+  [more.date ?? DAY, more.competition ?? 'Premier League', match, market, pick, bookmaker, 2, more.first ?? '', more.close ?? '', '', '', '', more.note ?? ''];
 
 /** A tracker sheet: a title, the "Last run" line, a blank row, the headings, then the bets. Column A is empty. */
 function tracker(bets, { reply, answer = 'OK', key } = {}) {
@@ -546,6 +546,10 @@ test('closing odds: what cannot be matched says why, in plain words', () => {
   assert.match(t.row(3).Note, /Betfred/);
   assert.equal(t.row(3)['Closing price'], '');
   assert.ok(t.row(3)['Average close'] > 1, 'the average is still given');
+  const again = (pick, bookmaker) => tracker([bet('Brentford', 'Match winner', pick, bookmaker, { note: t.row(3).Note })]).paid.length;
+  assert.equal(again('Draw', 'Betfred'), 0, 'a price that never was is not paid for twice');
+  assert.equal(again('Draw', 'bet365'), 1, 'another bookmaker is asked for');
+  assert.equal(again('Newcastle', 'Betfred'), 1, 'and so is another pick');
   assert.match(t.row(4).Note, /Brentford U21 v Crystal Palace U21/);
   assert.match(t.row(5).Note, /date/i);
   assert.match(t.row(6).Note, /Competition/);
@@ -553,13 +557,14 @@ test('closing odds: what cannot be matched says why, in plain words', () => {
 
 test('closing odds: a second page is asked for only while a bet is still to find, and a failure keeps what was filled', () => {
   const body = JSON.parse(fixture('v2-historical-closing.page.json'));
-  const pages = [{ ...body, meta: { ...body.meta, next_cursor: 'c1' }, data: body.data.slice(0, 1) }, { ...body, data: body.data.slice(1) }];
-  const answer = (second) => (url) => {
+  const seenBy = (ev, n) => ({ ...ev, bookmakers: ev.bookmakers.concat(Array.from({ length: n }, (_, i) => ({ key: 'other' + i, markets: [] }))) });
+  const reply = (data, next, left) => response(200, JSON.stringify({ ...body, meta: { ...body.meta, next_cursor: next }, data }), { 'X-Tokens-Cost': '50', 'X-Tokens-Remaining': left });
+  const answer = (second, first = [seenBy(body.data[0], 10)]) => (url) => {
     if (url.includes('/v2/bookmakers')) return response(200, '{"data":[{"key":"bet365","name":"bet365"}]}');
     if (url.includes('quote=true')) return response(200, '{"cost":50,"remaining":1000}');
-    return url.includes('cursor=c1') ? second : response(200, JSON.stringify(pages[0]), { 'X-Tokens-Cost': '50', 'X-Tokens-Remaining': '950' });
+    return url.includes('cursor=c1') ? second : reply(first, 'c1', '950');
   };
-  const ok = response(200, JSON.stringify(pages[1]), { 'X-Tokens-Cost': '50', 'X-Tokens-Remaining': '900' });
+  const ok = reply(body.data.slice(1), null, '900');
   assert.equal(tracker([bet('Brentford', 'Match winner', 'Draw', 'bet365')], { reply: answer(ok) }).paid.length, 1);
   const two = tracker([bet('Brentford', 'Match winner', 'Draw', 'bet365'), bet('Leeds', 'Match winner', 'Leeds', 'bet365')], { reply: answer(ok) });
   assert.equal(two.paid.length, 2);
@@ -569,5 +574,14 @@ test('closing odds: a second page is asked for only while a bet is still to find
     { reply: answer(response(402, fixture('error-402.insufficient_tokens.json'))) });
   assert.ok(broke.row(0)['Closing price'] > 1);
   assert.match(broke.row(1).Note, /insufficient_tokens/);
+
+  const stray = { ...body.data[0], bookmakers: body.data[0].bookmakers.slice(0, 1).map((b) => ({ ...b, key: 'stray' })) };
+  const real = tracker([bet('Brentford', 'Match winner', 'Draw', 'bet365')], { reply: answer(reply([seenBy(body.data[0], 10)], null, '900'), [stray]) });
+  assert.equal(real.row(0).Bookmakers, 4, 'a stray copy on the first page gives way to the real match');
+  const only = tracker([bet('Brentford', 'Match winner', 'Draw', 'bet365')], { reply: answer(reply([], null, '900')) });
+  assert.ok(only.row(0)['Closing price'] > 1);
+  const lost = tracker([bet('Brentfrod', 'Match winner', 'Draw', 'bet365'), bet('Hull', 'Match winner', 'Draw', 'bet365', { competition: 'Championship' })], { reply: answer(ok) });
+  assert.match(lost.row(0).Note, /Some that were: Brentford v Newcastle;.*Leeds United/, 'the names come from every page read, the best known first');
+  assert.match(lost.row(1).Note, /No match by that name that day\.$/, 'and from the bet\'s own competition only');
 });
 

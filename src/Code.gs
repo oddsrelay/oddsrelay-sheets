@@ -11,6 +11,7 @@ const KEEP_CHUNK = 90000; // CacheService keeps at most 100 KB under one name
 const MAX_RETRY_WAIT_S = 5; // a formula has 30 seconds in all, so only a short Retry-After is waited out
 const SPORTS_BUDGET_MS = 20000;
 const CLOSING_PAGES = 3; // the most pages read for one day; each page is priced on its own
+const SURE_MATCH = 10; // a match with fewer bookmakers may be a stray copy of the real one, so the next page is read too
 const CLOSING_BUDGET_MS = 240000; // a menu action has six minutes, and one page can take fifteen seconds
 
 function onOpen() {
@@ -146,15 +147,19 @@ function fillClosing_(agree) {
   let left = quote.remaining;
   let filled = 0;
   let stopped = '';
+  function own(bet) { // the matches of the bet's own competition
+    return function (ev) { return bet.sports.some(function (k) { return ev.sport_key.indexOf(k) === 0; }); };
+  }
   calls.forEach(function (call) {
+    const seen = []; // every match read, without its prices: what the Note of a bet that is on no page has to offer
     let cursor = null;
-    let waiting = call.bets;
-    for (let page = 0; page < CLOSING_PAGES && waiting.length && !stopped; page++) {
+    for (let page = 0; page < CLOSING_PAGES && !stopped && call.bets.some(function (bet) { return !(bet.size >= SURE_MATCH); }); page++) {
       if (Date.now() - started > CLOSING_BUDGET_MS) {
         stopped = 'Not reached yet. Choose Fill in closing odds again.';
         break;
       }
-      book.toast('Reading the closing odds of ' + call.day + '. This can take half a minute.', 'OddsRelay', 30);
+      book.toast('Reading the closing odds of ' + Utilities.formatDate(new Date(call.day + 'T12:00:00Z'), zone, 'd MMM yyyy') +
+        '. This can take half a minute.', 'OddsRelay', 30);
       let reply;
       try {
         reply = request_(url(call, cursor ? { cursor: cursor } : {}), key);
@@ -166,21 +171,21 @@ function fillClosing_(agree) {
       left = headerValue_(reply.headers, 'X-Tokens-Remaining') || left;
       const body = JSON.parse(reply.text);
       const events = (body.data || []).filter(function (ev) { return ev.home_team && !NOT_REAL.test(ev.sport_key); });
-      waiting = waiting.filter(function (bet) {
-        const result = closingCells_(events, bet, start);
-        if (!result.cells) {
-          bet.note = result.note;
-          return true;
-        }
-        put(bet.row, result.cells);
-        if ('closing price' in result.cells) filled++;
-        return false;
+      events.forEach(function (ev) {
+        seen.push({ sport_key: ev.sport_key, home_team: ev.home_team, away_team: ev.away_team, bookmakers: { length: (ev.bookmakers || []).length } });
       });
-      SpreadsheetApp.flush();
+      call.bets.forEach(function (bet) {
+        const found = closingCells_(events.filter(own(bet)), bet, start);
+        if (found.cells && !(bet.size >= found.size)) Object.assign(bet, found);
+      });
       cursor = body.meta && body.meta.next_cursor;
       if (!cursor) break;
     }
-    waiting.forEach(function (bet) { put(bet.row, { note: stopped || bet.note }); });
+    call.bets.forEach(function (bet) {
+      put(bet.row, bet.cells || { note: stopped || findMatch_(seen.filter(own(bet)), bet.match).note });
+      if (bet.cells && 'closing price' in bet.cells) filled++;
+    });
+    SpreadsheetApp.flush();
   });
   const summary = (filled === bets.length ? count_(filled, 'bet') : filled + ' of ' + count_(bets.length, 'bet')) + ' filled in for ' +
     thousands_(spent) + ' tokens. ' + thousands_(left) + ' left.' + (filled === bets.length ? '' : ' See Note for the rest.');
@@ -202,7 +207,8 @@ function readBets_(values, table, zone, put) {
   const bets = [];
   for (let row = table.row + 1; row < values.length; row++) {
     const text = function (h) { return String(cell_(values[row][table.col[h]])).trim(); };
-    if (!text('match') || text('closing price')) continue;
+    const asked = [text('bookmaker'), ''].some(function (b) { return text('note').indexOf(noPrice_(b, text('pick'))) >= 0; });
+    if (!text('match') || text('closing price') || asked) continue;
     const date = values[row][table.col.date];
     const isDate = Object.prototype.toString.call(date) === '[object Date]';
     const day = isDate ? Utilities.formatDate(date, zone, 'yyyy-MM-dd') : '';

@@ -340,14 +340,20 @@ function betTable_(values) {
   return null;
 }
 
-/** One bet's cells from a page of closing odds: { cells }, or { note } when it is not on this page. */
+/** The Note of a row whose pick had no closing price: it names what was asked, so the same question is never paid for twice. */
+function noPrice_(bookmaker, pick) {
+  return 'No closing price' + (bookmaker && ' at ' + bookmaker) + ' for ' + pick + '.';
+}
+
+/** One bet's cells from a page of closing odds: { cells, size: the match's bookmakers }, or { note } when it is not on this page. */
 function closingCells_(events, bet, start) {
   const found = findMatch_(events, bet.match);
   if (!found.event) return found;
   const ev = found.event;
   const wanted = pickTest_(bet.market, bet.pick, ev);
   const name = matchName_(ev) + ', ' + start(ev.commence_time);
-  if (typeof wanted === 'string') return { cells: { note: name + '. ' + wanted } };
+  const size = (ev.bookmakers || []).length;
+  if (typeof wanted === 'string') return { size: size, cells: { note: name + '. ' + wanted } };
   const prices = [];
   (ev.bookmakers || []).forEach(function (b) {
     const outcomes = [];
@@ -357,7 +363,7 @@ function closingCells_(events, bet, start) {
     const o = outcomes.filter(function (x) { return x.close_price > 1 && wanted(x); })[0];
     if (o) prices.push({ key: b.key, first: o.open_price, close: o.close_price });
   });
-  if (!prices.length) return { cells: { note: name + '. No closing price for that pick.' } };
+  if (!prices.length) return { size: size, cells: { note: name + '. ' + noPrice_('', bet.pick) } };
   function mean(field) {
     return prices.reduce(function (sum, p) { return sum + p[field]; }, 0) / prices.length;
   }
@@ -367,9 +373,9 @@ function closingCells_(events, bet, start) {
     cells['first price'] = mine.first;
     cells['closing price'] = mine.close;
   } else {
-    cells.note = name + '. No closing price at ' + bet.named + ' for that pick.';
+    cells.note = name + '. ' + noPrice_(bet.named, bet.pick);
   }
-  return { cells: cells };
+  return { size: size, cells: cells };
 }
 
 /** 49539 as "49,539"; anything else as it is ("unlimited"). */
