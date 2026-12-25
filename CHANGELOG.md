@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 (unreleased)
+## 0.2.0 (2026-12-25)
 
 - `ODDSRELAY_ODDS` takes a refresh box: a cell with a tick box. Nothing is fetched until it is ticked, one tick is one load,
   and a first row says when it was read, what it cost and the tokens left. The rows are kept for six hours at most.
