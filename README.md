@@ -121,7 +121,7 @@ row: Date, Competition, Match, Market, Pick, Bookmaker, First price, Closing pri
   score. A day is ready by mid-morning the day after. The Note column says why a bet could not be matched.
 - What is sent is the days, the competitions and the markets. The bets stay in your spreadsheet.
 
-It is a menu action and not a formula because a busy Saturday takes longer than the 30 seconds Google gives a formula.
+It is a menu action and not a formula because it asks before it spends, and writes values that stay.
 
 ## Tokens
 

@@ -85,7 +85,6 @@ function refreshFormulas() {
 /**
  * Menu: fills in the closing odds of each bet in the closing odds tracker, as plain values that stay. It says what it
  * will use and waits for OK. What is sent is the day, the competitions and the markets: the bets stay in the sheet.
- * A menu action, not a formula: a football Saturday takes longer than the 30 seconds a formula has.
  */
 function fillClosingOdds() {
   const ui = SpreadsheetApp.getUi();
