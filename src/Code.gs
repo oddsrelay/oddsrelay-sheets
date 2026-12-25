@@ -136,7 +136,7 @@ function fillClosing_(agree) {
   const days = distinct_(calls.map(function (c) { return c.day; })).length;
   const least = calls.length * quote.cost;
   if (!agree(count_(bets.length, 'bet') + ' to fill in, from ' + count_(days, 'day') + '. This uses ' + thousands_(least) + ' to ' +
-    thousands_(least * CLOSING_PAGES) + ' tokens. You have ' + thousands_(quote.remaining) + ' left.')) return '';
+    thousands_(least * CLOSING_PAGES) + ' tokens. ' + left_('You have ', quote.remaining))) return '';
 
   const keys = {};
   bookmakerRows_(JSON.parse(request_(buildUrl_('/v2/bookmakers', { region: 'uk' }), key).text)).forEach(function (b) {
@@ -189,7 +189,7 @@ function fillClosing_(agree) {
     SpreadsheetApp.flush();
   });
   const summary = (filled === bets.length ? count_(filled, 'bet') : filled + ' of ' + count_(bets.length, 'bet')) + ' filled in for ' +
-    thousands_(spent) + ' tokens. ' + thousands_(left) + ' left.' + (filled === bets.length ? '' : ' See Note for the rest.');
+    thousands_(spent) + ' tokens. ' + left_('', left) + (filled === bets.length ? '' : ' See Note for the rest.');
   values.slice(0, table.row).forEach(function (cells, r) {
     cells.forEach(function (v, c) {
       if (/^Last run:/.test(v)) {

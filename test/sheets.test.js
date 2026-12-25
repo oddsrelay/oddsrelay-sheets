@@ -528,6 +528,16 @@ test('closing odds: three bets on one day and competition cost one page, and fig
   assert.match(t.grid[1][1], /^Last run: .*3 bets filled in for 50 tokens\. 49,489 left\.$/);
 });
 
+test('closing odds: an account with no limit is told so, before and after', () => {
+  const t = tracker([bet('Brentford', 'Match winner', 'Draw', 'bet365')], { reply: (url) => {
+    if (url.includes('/v2/bookmakers')) return response(200, '{"data":[{"key":"bet365","name":"bet365"}]}');
+    if (url.includes('quote=true')) return response(200, '{"cost":50,"remaining":"unlimited"}');
+    return response(200, fixture('v2-historical-closing.page.json'), { 'X-Tokens-Cost': '50', 'X-Tokens-Remaining': 'unlimited' });
+  } });
+  assert.match(t.said[0], /tokens\. This key has no limit\.$/);
+  assert.match(t.grid[1][1], /for 50 tokens\. This key has no limit\.$/);
+});
+
 test('closing odds: Cancel spends nothing, and neither do rows already filled, days to come or an empty table', () => {
   const no = tracker([bet('Brentford', 'Match winner', 'Draw', 'bet365')], { answer: 'CANCEL' });
   assert.equal(no.paid.length, 0);

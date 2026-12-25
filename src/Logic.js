@@ -378,9 +378,14 @@ function closingCells_(events, bet, start) {
   return { size: size, cells: cells };
 }
 
-/** 49539 as "49,539"; anything else as it is ("unlimited"). */
+/** 49539 as "49,539". */
 function thousands_(n) {
   return String(n).replace(/\B(?=(\d{3})+$)/g, ',');
+}
+
+/** "49,339 left.", after `lead`. An account with no limit answers "unlimited". */
+function left_(lead, n) {
+  return n === 'unlimited' ? 'This key has no limit.' : lead + thousands_(n) + ' left.';
 }
 
 function count_(n, one) {
