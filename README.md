@@ -113,8 +113,8 @@ a cell with a tick box (**Insert > Checkbox**) and nothing is fetched until some
 **Extensions > OddsRelay > Fill in closing odds** works on a table of bets on the open sheet, with these headings in one
 row: Date, Competition, Match, Market, Pick, Bookmaker, First price, Closing price, Average close, Bookmakers, Note.
 
-- It reads `GET /v2/historical/closing`, one page of 50 tokens at a time and at most three pages for a day's bets, and
-  says what it will use and what you have left before anything is spent.
+- It reads `GET /v2/historical/closing`, one page of 50 tokens at a time, until every bet is found and for at most seven
+  pages a day. It says what it will use and what you have left before anything is spent.
 - For each bet it writes the bookmaker's first price of the day, its closing price, the average closing price and how
   many bookmakers that average covers. They are plain values, so they stay. A row with a closing price is left alone.
 - It covers 17 football competitions, the NFL, the NBA and the NHL, and the markets Match winner, Over/under and Both teams to

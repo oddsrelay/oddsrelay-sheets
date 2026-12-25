@@ -596,6 +596,11 @@ test('closing odds: a second page is asked for only while a bet is still to find
   assert.ok(broke.row(0)['Closing price'] > 1);
   assert.match(broke.row(1).Note, /^This request costs /);
 
+  // A day that never ends stops at the limit, and that is the most the box said it would use.
+  const endless = tracker([bet('Brentfrod', 'Match winner', 'Draw', 'bet365')], { reply: answer(reply([], 'c1', '900')) });
+  assert.equal(endless.paid.length, 7);
+  assert.match(endless.said[0], /This uses 50 to 350 tokens\./);
+
   const stray = { ...body.data[0], bookmakers: body.data[0].bookmakers.slice(0, 1).map((b) => ({ ...b, key: 'stray' })) };
   const real = tracker([bet('Brentford', 'Match winner', 'Draw', 'bet365')], { reply: answer(reply([seenBy(body.data[0], 10)], null, '900'), [stray]) });
   assert.equal(real.row(0).Bookmakers, 4, 'a stray copy on the first page gives way to the real match');
