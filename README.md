@@ -118,7 +118,7 @@ row: Date, Competition, Match, Market, Pick, Bookmaker, First price, Closing pri
 - For each bet it writes the bookmaker's first price of the day, its closing price, the average closing price and how
   many bookmakers that average covers. They are plain values, so they stay. A row with a closing price is left alone.
 - It covers 17 football competitions, the NFL, the NBA and the NHL, and the markets Match winner, Over/under and Both teams to
-  score. A day is ready the morning after. The Note column says why a bet could not be matched.
+  score. A day is ready by mid-morning the day after. The Note column says why a bet could not be matched.
 - What is sent is the days, the competitions and the markets. The bets stay in your spreadsheet.
 
 It is a menu action and not a formula because a busy Saturday takes longer than the 30 seconds Google gives a formula.

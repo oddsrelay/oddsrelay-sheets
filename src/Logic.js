@@ -226,7 +226,7 @@ const COMPETITIONS = {
   'Primeira Liga': ['soccer_primeira_liga', 'soccer_portugal_primeira_liga', 'soccer_portuguese_primeira_liga'],
   MLS: ['soccer_mls', 'soccer_us_major_league_soccer'],
   NFL: ['american_football_nfl'],
-  NBA: ['basketball_nba'],
+  NBA: ['basketball_nba', 'basketball_basketball', 'basketball_usa_nba'],
   NHL: ['ice_hockey_nhl'],
 };
 const BET_MARKETS = {
@@ -235,18 +235,27 @@ const BET_MARKETS = {
   'Both teams to score': ['btts'],
 };
 const MAX_SPORTS = 20; // the API's most sport keys in one call
-const NOT_REAL = /esoccer|efootball|esports|virtual|_srl|matchday_statistics|2k|cyber/; // computer games and markets on statistics
+const NOT_REAL = /esoccer|efootball|esports|virtual|_srl|matchday_statistics|2k|cyber|gg_league/; // computer games and markets on statistics
 const TEAM_KIND = /^(u\d\d|w|res|youth)$/; // a word that makes it another team of the same club
 const NAME_WORDS = {
   fc: '', afc: '', cf: '', sc: '', the: '', al: '', women: 'w', ladies: 'w', reserves: 'res', r: 'res', ii: 'res', utd: 'united',
   man: 'manchester', nottm: 'nottingham', sheff: 'sheffield', weds: 'wednesday', wolverhampton: 'wolves', brom: 'bromwich',
   spurs: 'tottenham', qpr: 'queens park rangers', psg: 'paris saint germain', sg: 'saint germain', st: 'saint', atl: 'atletico',
   barca: 'barcelona', hearts: 'heart of midlothian', boro: 'middlesbrough', middlesbro: 'middlesbrough',
+  wed: 'wednesday', acc: 'accrington', mk: 'milton keynes', peterboro: 'peterborough',
+};
+const SHORT_NAMES = {
+  'crystal p': 'crystal palace', 'bristol r': 'bristol rovers', 'bristol c': 'bristol city', 'leyton o': 'leyton orient',
+  'notts co': 'notts county',
+  // Clubs whose whole name is part of another's become one word, so that Dundee is never taken for Dundee United.
+  dundee: 'dundeefc', 'dundee fc': 'dundeefc', 'queens park': 'queensparkfc', 'queens park fc': 'queensparkfc',
+  'paris fc': 'parisfc', 'sc villa': 'scvilla', 'carrick rangers': 'carrickrangers', 'real sociedad b': 'realsociedadb',
 };
 
 /** A team name as plain words, so "Man Utd" and "Manchester United" read the same. */
 function words_(name) {
-  return String(cell_(name)).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f'’.]/g, '')
+  const plain = String(cell_(name)).trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f'’.]/g, '');
+  return (Object.prototype.hasOwnProperty.call(SHORT_NAMES, plain) ? SHORT_NAMES[plain] : plain)
     .replace(/&/g, ' and ').split(/[^a-z0-9]+/)
     .map(function (w) { return Object.prototype.hasOwnProperty.call(NAME_WORDS, w) ? NAME_WORDS[w] : w; })
     .join(' ').split(' ').filter(Boolean);
@@ -272,14 +281,19 @@ function findMatch_(events, typed) {
     if (sides.length < 2) return Math.max(teamFit_(typed, h), teamFit_(typed, a));
     return Math.max(Math.min(teamFit_(sides[0], h), teamFit_(sides[1], a)), Math.min(teamFit_(sides[0], a), teamFit_(sides[1], h)));
   }
+  function same(x, y) {
+    return teamFit_(x.home_team, y.home_team) && teamFit_(x.away_team, y.away_team);
+  }
   const best = Math.max.apply(null, events.map(fit).concat(0));
-  const found = best ? events.filter(function (ev) { return fit(ev) === best; }) : [];
+  const named = best ? events.filter(function (ev) { return fit(ev) === best; }) : [];
+  // And the same match under its other names: a stray copy under the very name typed must not beat the real one.
+  const found = events.filter(function (ev) { return named.some(function (n) { return same(ev, n); }); });
   // Most bookmakers first: the best known matches, and of a match kept twice (once with a wrong start) the real one.
   const names = distinct_((best ? found : events.slice()).sort(function (x, y) {
     return (y.bookmakers || []).length - (x.bookmakers || []).length;
   }).map(matchName_));
   if (!best) return { note: 'No match by that name that day' + (names.length ? '. Some that were: ' + names.slice(0, 6).join('; ') : '') + '.' };
-  const other = found.filter(function (ev) { return !(teamFit_(ev.home_team, found[0].home_team) && teamFit_(ev.away_team, found[0].away_team)); });
+  const other = found.filter(function (ev) { return !same(ev, found[0]); });
   if (other.length) return { note: 'More than one match fits. Type both teams: ' + names.slice(0, 6).join('; ') + '.' };
   return { event: found[0] };
 }

@@ -547,7 +547,7 @@ test('closing odds: Cancel spends nothing, and neither do rows already filled, d
   assert.match(filled.said[0], /Nothing to fill in/);
   const later = tracker([bet('Brentford', 'Match winner', 'Draw', 'bet365', { date: new Date(Date.now() + 86400000) })]);
   assert.equal(later.paid.length, 0);
-  assert.match(later.row(0).Note, /morning after/);
+  assert.match(later.row(0).Note, /mid-morning/);
   assert.equal(tracker([]).paid.length, 0);
 });
 
@@ -603,6 +603,25 @@ test('closing odds: a second page is asked for only while a bet is still to find
   assert.ok(only.row(0)['Closing price'] > 1);
   const lost = tracker([bet('Brentfrod', 'Match winner', 'Draw', 'bet365'), bet('Hull', 'Match winner', 'Draw', 'bet365', { competition: 'Championship' })], { reply: answer(ok) });
   assert.match(lost.row(0).Note, /Some that were: Brentford v Newcastle;.*Leeds United/, 'the names come from every page read, the best known first');
-  assert.match(lost.row(1).Note, /No match by that name that day\.$/, 'and from the bet\'s own competition only');
+  assert.match(lost.row(1).Note, /^No closing odds for that day yet, or none in that competition\./, 'none are offered from another competition');
+});
+
+test('closing odds: a namesake or a stray copy never stands in for the match', () => {
+  const { ctx } = addon();
+  const ev = (home, away, bookmakers) => ({ home_team: home, away_team: away, bookmakers: { length: bookmakers } });
+  const taken = (typed, ...events) => { const m = ctx.findMatch_(events, typed); return m.event ? ctx.matchName_(m.event) : m.note; };
+  const united = ev('Dundee United', 'Celtic', 30);
+  assert.equal(taken('Dundee', ev('Dundee FC', 'Falkirk', 7), united), 'Dundee FC v Falkirk');
+  assert.equal(taken('Dundee Utd', ev('Dundee', 'Falkirk', 40), united), 'Dundee United v Celtic');
+  const stray = ev('Newcastle', 'Brentford', 2); // one bookmaker's copy, under the very name typed
+  const real = ev('Newcastle United', 'Brentford FC', 31);
+  for (const typed of ['Newcastle', 'Newcastle v Brentford', 'Brentford']) assert.equal(taken(typed, stray, real), 'Newcastle United v Brentford FC');
+  // The other club alone, as when the right match is on the next page: no match, so that page is read.
+  for (const [typed, other] of [['Dundee', 'Dundee United'], ['Aston Villa', 'SC Villa'], ['QPR', "Queen's Park"], ['Rangers', 'Carrick Rangers'],
+    ['Paris FC', 'Paris Saint-Germain'], ['Real Sociedad', 'Real Sociedad B']]) assert.match(taken(typed, ev(other, 'Somebody', 35)), /^No match/, typed);
+  for (const [typed, club] of [['Villa', 'Aston Villa'], ['Sheff Wed', 'Sheffield Wednesday'], ['Crystal Palace', 'Crystal P'], ['MK Dons', 'Milton Keynes Dons'],
+    ['Notts County', 'Notts Co'], ['PSG', 'Paris Saint-Germain']]) assert.equal(taken(typed, ev(club, 'Somebody', 35)), club + ' v Somebody');
+  const NOT_REAL = vm.runInContext('NOT_REAL', ctx);
+  assert.deepEqual(['basketball_nba_h2h_gg_league_20_mins', 'basketball_nba', 'basketball_basketball'].map((k) => NOT_REAL.test(k)), [true, false, false]);
 });
 

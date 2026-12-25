@@ -183,7 +183,9 @@ function fillClosing_(agree) {
       if (!cursor) break;
     }
     call.bets.forEach(function (bet) {
-      put(bet.row, bet.cells || { note: stopped || findMatch_(seen.filter(own(bet)), bet.match).note });
+      const its = seen.filter(own(bet));
+      put(bet.row, bet.cells || { note: stopped || (its.length ? findMatch_(its, bet.match).note :
+        'No closing odds for that day yet, or none in that competition. A day is ready by mid-morning the day after.') });
       if (bet.cells && 'closing price' in bet.cells) filled++;
     });
     SpreadsheetApp.flush();
@@ -215,7 +217,7 @@ function readBets_(values, table, zone, put) {
     const day = isDate ? Utilities.formatDate(date, zone, 'yyyy-MM-dd') : '';
     const sports = COMPETITIONS[text('competition')];
     if (!isDate) put(row, { note: 'Type the date like this: 19/12/2026.' });
-    else if (day >= today) put(row, { note: 'Closing odds are ready the morning after the match.' });
+    else if (day >= today) put(row, { note: 'Closing odds are ready by mid-morning the day after the match.' });
     else if (!sports) put(row, { note: 'Choose a Competition from the list.' });
     else if (!BET_MARKETS[text('market')]) put(row, { note: 'Choose a Market from the list.' });
     else {
