@@ -2,11 +2,12 @@
 
 Formulas that bring data from the [OddsRelay API](https://oddsrelay.io/docs) into a Google Sheet: matched boards,
 sport keys and bookmaker keys. The API serves bookmaker odds for the UK & Ireland and 20 more regions; these
-formulas read the matched boards, which cover UK and Irish bookmakers beside exchange lay prices. Each person keeps
-their own API key in their own Apps Script settings, never in the spreadsheet.
+formulas read the matched boards, which cover UK and Irish bookmakers beside exchange lay prices. A menu action fills
+in the closing odds of bets you have typed. Each person keeps their own API key in their own Apps Script settings,
+never in the spreadsheet.
 
-Tested in Google Sheets on 9 Oct 2026: the three formulas, the sidebar and the token cap. If something misbehaves,
-please report it in this repository's issues.
+Tested in Google Sheets: the formulas, the sidebar and the token cap on 9 Oct 2026; the refresh box and Fill in closing
+odds on 24 and 25 Dec 2026, on recorded replies. If something misbehaves, please report it in this repository's issues.
 
 ## Install
 
@@ -46,13 +47,14 @@ tied to one website and cannot be used here, so save a server key.
 
 The key is kept in your Apps Script user properties for this script, which only your Google account can read. It is
 never written to a cell, the document or a log, it travels only in the `Authorization` header, and the sidebar does
-not show it again. **Clear key** removes it.
+not show it again. **Clear key** removes it, and the notes of which [refresh boxes](#a-refresh-box) have been used.
 
 ## Formulas
 
 | Formula | Route | Returns |
 |---|---|---|
-| `=ODDSRELAY_ODDS(type, sports, bookmakers, exchanges, markets, max_tokens)` | `GET /v2/odds/{type}` | A matched board, one row per back or lay offer |
+| `=ODDSRELAY_ODDS(type, sports, bookmakers, exchanges, markets, max_tokens, refresh)` | `GET /v2/odds/{type}` | A matched board, one row per back or lay offer |
+| `=ODDSRELAY_COST(type, sports, bookmakers, exchanges, markets)` | the same, with `quote=true` | What that board would cost, in tokens. Asking is free |
 | `=ODDSRELAY_SPORTS(region)` | `GET /v2/sports` | Sport and competition keys, and the market keys each one carries |
 | `=ODDSRELAY_BOOKMAKERS(region)` | `GET /v2/bookmakers` | Bookmaker and exchange keys |
 
@@ -90,15 +92,48 @@ A board's columns:
 
 The rows are the API's data as sent. The add-on adds no calculations of its own.
 
+### A refresh box
+
+Without its last argument a formula loads as soon as it is typed, and again when its arguments change. Point `refresh` at
+a cell with a tick box (**Insert > Checkbox**) and nothing is fetched until somebody ticks it:
+
+```
+=ODDSRELAY_ODDS("each-way", "horse_racing", A2:A6, "", "", 500, B1)
+```
+
+- Unticked, the table says `Off`. One tick is one load. To refresh, untick the box and tick it again.
+- A first row comes above the headings: the state (`Off`, `Loaded` or `Problem`), when it was read (UTC), the tokens it
+  cost, the tokens left, and a note.
+- Changing a filter fetches nothing. The rows already loaded stay, and the note says that the filters have changed.
+- There is no `Link` column. Two are added: when the bookmaker was last read (UTC), and the sport key.
+- The rows are kept for six hours at most, less when Google needs the room. After that the note asks for a new tick.
+
+## Closing odds
+
+**Extensions > OddsRelay > Fill in closing odds** works on a table of bets on the open sheet, with these headings in one
+row: Date, Competition, Match, Market, Pick, Bookmaker, First price, Closing price, Average close, Bookmakers, Note.
+
+- It reads `GET /v2/historical/closing`, one page of 50 tokens at a time and at most three pages for a day's bets, and
+  says what it will use and what you have left before anything is spent.
+- For each bet it writes the bookmaker's first price of the day, its closing price, the average closing price and how
+  many bookmakers that average covers. They are plain values, so they stay. A row with a closing price is left alone.
+- It covers 17 football competitions, the NFL, the NBA and the NHL, and the markets Match winner, Over/under and Both teams to
+  score. A day is ready the morning after. The Note column says why a bet could not be matched.
+- What is sent is the days, the competitions and the markets. The bets stay in your spreadsheet.
+
+It is a menu action and not a formula because a busy Saturday takes longer than the 30 seconds Google gives a formula.
+
 ## Tokens
 
 - Every `ODDSRELAY_ODDS` call is quoted first (`quote=true`, which costs no tokens). When the quote is above the
   cap, the cell shows the cost and nothing is fetched. The default cap is small; `max_tokens` sets your own.
 - `ODDSRELAY_SPORTS` and `ODDSRELAY_BOOKMAKERS` cost no tokens.
-- Replies are kept for about a minute in Apps Script's cache, filed under a hash of your key and the request, so each
-  key sees only its own results. A sheet that recalculates does not pay twice for the same call.
-- Formulas run again when their arguments change. **Extensions > OddsRelay > Refresh formulas on this sheet** re-runs
-  every OddsRelay formula on the sheet, and each one the cache does not answer is a new call.
+- `ODDSRELAY_COST` costs no tokens either.
+- Replies are kept in Apps Script's cache, filed under a hash that includes your key, so each key sees only its own
+  results: about a minute for a plain formula, six hours at most for one with a refresh box. A sheet that recalculates
+  does not pay twice for the same call.
+- A formula without a refresh box runs again when its arguments change. **Extensions > OddsRelay > Refresh formulas on
+  this sheet** re-runs every OddsRelay formula on the sheet, and each one the cache does not answer is a new call.
 
 ## When a call fails
 
@@ -110,6 +145,7 @@ The cell shows `#ERROR!`; hover over it for the reason. `IFERROR` works on these
 | the API refused this key (with the API's code) | Check the key, then save it again |
 | this call would cost ... tokens, above the cap of ... | Narrow the filters, or raise `max_tokens` |
 | rate limited. Try again in ... seconds | Wait, then refresh. The add-on waits out one short pause by itself |
+| (refresh box) Problem, with a reason in the first row | Do what it says, then untick the box and tick it again |
 | anything else | The API's code and message, with its request id to quote when you contact us |
 
 No message carries your key.
@@ -131,10 +167,11 @@ no key until they save theirs.
 | Scope | Why |
 |---|---|
 | `script.external_request` | Calls to `https://api.oddsrelay.io/`, the only address the manifest allows |
-| `spreadsheets.currentonly` | The refresh item reads and re-enters formulas in this spreadsheet only |
-| `script.container.ui` | The menu and the sidebar |
+| `spreadsheets.currentonly` | In this spreadsheet only: Refresh formulas re-enters its own formulas, and Fill in closing odds reads your bets and writes beside them |
+| `script.container.ui` | The menu, the sidebar and the box that asks before tokens are spent |
 
-The add-on sends nothing anywhere else, and keeps nothing but your key and the briefly cached replies.
+The add-on sends nothing anywhere else, and keeps nothing but your key, a note of each refresh box that has been used, and
+the replies in the cache.
 
 ## Develop
 

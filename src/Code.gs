@@ -12,7 +12,8 @@ const MAX_RETRY_WAIT_S = 5; // a formula has 30 seconds in all, so only a short 
 const SPORTS_BUDGET_MS = 20000;
 const CLOSING_PAGES = 3; // the most pages read for one day; each page is priced on its own
 const SURE_MATCH = 10; // a match with fewer bookmakers may be a stray copy of the real one, so the next page is read too
-const CLOSING_BUDGET_MS = 240000; // a menu action has six minutes, and one page can take fifteen seconds
+const CLOSING_BUDGET_MS = 240000; // a menu action has six minutes: no page is started after four,
+const FETCH_TIMEOUT_S = 110; // and none is waited for longer than this, so what was read is always written
 
 function onOpen() {
   // Runs before the add-on is authorised in this file: only the menu calls are allowed here.
@@ -159,7 +160,7 @@ function fillClosing_(agree) {
         break;
       }
       book.toast('Reading the closing odds of ' + Utilities.formatDate(new Date(call.day + 'T12:00:00Z'), zone, 'd MMM yyyy') +
-        '. This can take half a minute.', 'OddsRelay', 30);
+        '. This can take a minute.', 'OddsRelay', 60);
       let reply;
       try {
         reply = request_(url(call, cursor ? { cursor: cursor } : {}), key);
@@ -225,9 +226,16 @@ function readBets_(values, table, zone, put) {
   return bets;
 }
 
-/** An error's text for a person: without the name of the add-on in front. */
+/** An error's text for a person: no add-on name, code word or request number, and one plain line when tokens run out. */
 function plain_(e) {
-  return String(e && e.message ? e.message : e).replace(/^OddsRelay: /, '');
+  const text = String(e && e.message ? e.message : e).replace(/^OddsRelay: /, '').replace(/^[a-z_]+: /, '')
+    .replace(/ \(request [^)]*\)$/, '');
+  const short = /costs ([\d,]+) tokens and your account has ([\d,]+) left/.exec(text);
+  if (short) {
+    return 'This needs ' + short[1] + ' tokens and you have ' + short[2] + ' left. Ask for less, or ' + (/upgrade your plan/.test(text) ?
+      'choose a plan at app.oddsrelay.io/billing: it works on this key at once.' : 'talk to us at oddsrelay.io/contact.');
+  }
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 /**
@@ -425,7 +433,9 @@ function request_(url, key) {
     try {
       res = fetch_(url, key);
     } catch (e) {
-      throw new Error('OddsRelay: could not reach the API (' + redact_(e && e.message ? e.message : e, key) + ').');
+      const why = redact_(e && e.message ? e.message : e, key).replace(/:?\s*https?:\/\/\S+/g, ''); // the address says nothing in a cell
+      if (/time(d )?out/i.test(why)) throw new Error('OddsRelay: the answer took too long. Try again in a few minutes.');
+      throw new Error('OddsRelay: could not reach the API (' + why + ').');
     }
     const status = res.getResponseCode();
     const text = bodyText_(res);
@@ -443,6 +453,7 @@ function fetch_(url, key) {
   return UrlFetchApp.fetch(url, {
     headers: { Authorization: 'Bearer ' + key, 'Accept-Encoding': 'gzip' },
     muteHttpExceptions: true,
+    timeoutSeconds: FETCH_TIMEOUT_S,
   });
 }
 

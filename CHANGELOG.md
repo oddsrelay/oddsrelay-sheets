@@ -1,7 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (unreleased)
 
+- `ODDSRELAY_ODDS` takes a refresh box: a cell with a tick box. Nothing is fetched until it is ticked, one tick is one load,
+  and a first row says when it was read, what it cost and the tokens left. The rows are kept for six hours at most.
+- `ODDSRELAY_COST`: what a board would cost with these filters. Asking is free.
+- **Fill in closing odds**, a menu action: it reads the bets typed on the open sheet, says what it will use, waits for OK, and
+  writes each bet's first price, closing price and average closing price beside it.
+- **Clear key** also deletes the notes of which refresh boxes have been used.
 - `ODDSRELAY_ODDS` names `region=uk` on every call: the matched boards are served for the UK & Ireland only, and an
   account whose home region is another one is refused when no region is sent.
 - `ODDSRELAY_SPORTS` and `ODDSRELAY_BOOKMAKERS` take an optional region code, to list another region's keys.

@@ -262,14 +262,21 @@ test('a refresh box says what went wrong in the table, never #ERROR!', () => {
   const noKey = load(none, true);
   assert.equal(noKey.length, 1);
   assert.equal(noKey[0][0], 'Problem');
-  assert.match(noKey[0][4], /no API key saved/);
+  assert.match(noKey[0][4], /^No API key saved\. /);
   assert.equal(none.calls.length, 0);
 
   const dear = addon({ reply: () => response(200, '{"cost":900}') });
   assert.match(load(dear, true)[0][4], /cost 900 tokens, above the cap of 500/);
   assert.equal(dear.calls.length, 1);
+  // Out of tokens is when a person decides whether to go on: one plain line, with the place to do it.
+  const refusal = fixture('error-402.insufficient_tokens.json').replace('<cost>', '461').replace('<remaining>', '12');
+  const broke = (body) => load(addon({ reply: () => response(402, body) }), true)[0][4];
+  assert.equal(broke(refusal),
+    'This needs 461 tokens and you have 12 left. Ask for less, or choose a plan at app.oddsrelay.io/billing: it works on this key at once.');
+  assert.equal(broke(refusal.replace(/upgrade your plan: [^.]*/, 'talk to us about Enterprise at https://oddsrelay.io/contact')),
+    'This needs 461 tokens and you have 12 left. Ask for less, or talk to us at oddsrelay.io/contact.');
   const spent = addon({ reply: () => response(402, fixture('error-402.insufficient_tokens.json')) });
-  assert.match(load(spent, true)[0][4], /insufficient_tokens/);
+  assert.match(load(spent, true)[0][4], /^This request costs (?!.*(insufficient_tokens|or_req_))/); // no code word, no request number
   const echo = addon({ reply: () => { throw new Error(`boom ${KEY}`); } });
   assert.ok(!JSON.stringify(load(echo, true)).includes(KEY));
 });
@@ -298,6 +305,10 @@ test('error cells: no key, refused key, 402, rate limits; the key never shows', 
   assert.throws(() => errorReply(400, echo).ctx.ODDSRELAY_SPORTS(), (e) => !e.message.includes(KEY) && /\[hidden\]/.test(e.message));
   const down = addon({ reply: () => { throw new Error(`boom ${KEY}`); } });
   assert.throws(() => down.ctx.ODDSRELAY_SPORTS(), (e) => /could not reach the API/.test(e.message) && !e.message.includes(KEY));
+  // Google's own message carries the whole address, which is no use in a cell.
+  const says = (text) => { let said; try { addon({ reply: () => { throw new Error(text); } }).ctx.ODDSRELAY_SPORTS(); } catch (e) { said = e.message; } return said; };
+  assert.equal(says('Timeout: https://api.oddsrelay.io/v2/sports?region=uk'), 'OddsRelay: the answer took too long. Try again in a few minutes.');
+  assert.equal(says('Address unavailable: https://api.oddsrelay.io/v2/sports?region=uk'), 'OddsRelay: could not reach the API (Address unavailable).');
 
   const filter = addon();
   assert.throws(() => filter.ctx.ODDSRELAY_ODDS('standard', KEY, '', '', '', ''), /holds your API key/);
@@ -573,7 +584,7 @@ test('closing odds: a second page is asked for only while a bet is still to find
   const broke = tracker([bet('Brentford', 'Match winner', 'Draw', 'bet365'), bet('Leeds', 'Match winner', 'Leeds', 'bet365')],
     { reply: answer(response(402, fixture('error-402.insufficient_tokens.json'))) });
   assert.ok(broke.row(0)['Closing price'] > 1);
-  assert.match(broke.row(1).Note, /insufficient_tokens/);
+  assert.match(broke.row(1).Note, /^This request costs /);
 
   const stray = { ...body.data[0], bookmakers: body.data[0].bookmakers.slice(0, 1).map((b) => ({ ...b, key: 'stray' })) };
   const real = tracker([bet('Brentford', 'Match winner', 'Draw', 'bet365')], { reply: answer(reply([seenBy(body.data[0], 10)], null, '900'), [stray]) });
