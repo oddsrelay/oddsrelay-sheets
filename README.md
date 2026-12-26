@@ -66,7 +66,8 @@ to list another region's keys. There is no formula for raw odds, which is what t
 
 `type` is `standard`, `2up`, `dutching`, `each-way`, `extra-place` or `bog`. The four filters take keys from
 `ODDSRELAY_SPORTS` and `ODDSRELAY_BOOKMAKERS`, comma-separated in one string or as a range of cells. Leave a filter
-blank (`""`) to skip it. `soccer` is the API's key for football.
+blank (`""`) to skip it. With `markets` blank, `standard` and `dutching` charge for every market, so name the ones you
+want. `soccer` is the API's key for football.
 
 ```
 =ODDSRELAY_ODDS("standard", "soccer_english_premier_league", "bet365,ladbrokes", "betfair_exchange", "h2h")

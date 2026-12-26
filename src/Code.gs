@@ -247,7 +247,7 @@ function plain_(e) {
  * @param {string} sports Sport keys or prefixes, comma-separated or a range (see ODDSRELAY_SPORTS).
  * @param {string} bookmakers Bookmaker keys, comma-separated or a range (see ODDSRELAY_BOOKMAKERS).
  * @param {string} exchanges Exchange keys, comma-separated or a range.
- * @param {string} markets Market keys such as h2h, comma-separated or a range.
+ * @param {string} markets Market keys such as h2h, comma-separated or a range. Blank costs more on standard and dutching.
  * @param {number} max_tokens Refuse the call when it would cost more tokens than this. Blank for the default.
  * @param {boolean} refresh Optional: a cell with a tick box. Ticked loads once; untick and tick again to refresh.
  * @return Rows with a header. With a refresh cell, a first row says when it was read, its cost and the tokens left.
@@ -270,7 +270,7 @@ function ODDSRELAY_ODDS(type, sports, bookmakers, exchanges, markets, max_tokens
  * @param {string} sports Sport keys or prefixes, comma-separated or a range (see ODDSRELAY_SPORTS).
  * @param {string} bookmakers Bookmaker keys, comma-separated or a range (see ODDSRELAY_BOOKMAKERS).
  * @param {string} exchanges Exchange keys, comma-separated or a range.
- * @param {string} markets Market keys such as h2h, comma-separated or a range.
+ * @param {string} markets Market keys such as h2h, comma-separated or a range. Blank costs more on standard and dutching.
  * @return A number of tokens.
  * @customfunction
  */

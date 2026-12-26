@@ -83,7 +83,7 @@ function quoteRefusal_(quote, cap) {
   if (typeof cost !== 'number') return 'OddsRelay: the quote came back without a cost, so nothing was fetched.';
   if (cost > cap) {
     return 'OddsRelay: this call would cost ' + cost + ' tokens, above the cap of ' + cap +
-      '. Narrow sports, bookmakers or markets, or raise max_tokens.';
+      '. Name the markets you want, narrow sports or bookmakers, or raise max_tokens.';
   }
   return null;
 }

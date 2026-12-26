@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `ODDSRELAY_ODDS` and `ODDSRELAY_COST` say that a blank `markets` costs more: `standard` and `dutching` then charge for
+  every market. The cell of a call above the cap says to name the markets you want.
+
 ## 0.2.0 (2026-12-25)
 
 - `ODDSRELAY_ODDS` takes a refresh box: a cell with a tick box. Nothing is fetched until it is ticked, one tick is one load,
